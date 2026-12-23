@@ -169,7 +169,7 @@ The `core` module is a pure Kotlin JVM library (JDK 21 toolchain) with zero Andr
 └──────────────────────────────────────────────────────────┘
 ```
 
-1. **User selects a region** on the map → `TileDownloadService` fetches tiles from OpenTopoMap with rate limiting (50ms/request, 6 concurrent connections) → tiles stored in MBTiles via `WritableTileStore`
+1. **User selects a region** on the map → `TileDownloadService` fetches tiles from OpenTopoMap in parallel with rate limiting (up to 18 requests in flight, a new one at most every 50ms) → tiles stored in MBTiles via `WritableTileStore`
 2. **Routing data is built** → `OSMDataDownloader` fetches trail data from Overpass API → `RoutingGraphBuilder` constructs a graph with Naismith's-rule edge costs → persisted in `RoutingStore`
 3. **User plans a route** → `AStarRouter` (in `core`) computes the path → `PlannedRouteStore` saves it
 4. **User starts hiking** → `HikeTrackingService` (foreground service) records GPS → track saved via `RouteRepository`
@@ -269,10 +269,10 @@ The map is rendered using **MapLibre Android SDK** (open-source fork of Mapbox G
 ### Tile download rate limiting
 
 `TileDownloadService` respects OpenStreetMap tile usage policy with:
-- **50ms minimum delay** between requests
-- **6 concurrent connections** max
+- **50ms minimum delay** between request starts (about 20 tiles/sec at most)
+- **18 concurrent requests** max, 6 per host across the three tile subdomains (same as iOS)
 - **Exponential backoff** retry (4 attempts: 2s, 4s, 8s, 16s delays)
-- **150 tiles per batch** transaction for SQLite writes
+- **150 tiles per batch** transaction for SQLite writes; a transaction never stays open across a coroutine suspension, because Android binds it to one thread
 
 ### Foreground service for hike recording
 

@@ -49,8 +49,11 @@ annotation class GeneralClient
 private const val USER_AGENT =
     "OpenHiker-Android/1.0 (hiking app; https://github.com/hherb/OpenHiker)"
 
-/** Maximum concurrent requests for tile downloads. */
-private const val TILE_MAX_REQUESTS = 6
+/**
+ * Maximum concurrent requests for tile downloads: [TILE_MAX_REQUESTS_PER_HOST] for each
+ * of a tile server's three subdomains, the same ceiling the iOS downloader uses.
+ */
+private const val TILE_MAX_REQUESTS = 18
 
 /** Maximum concurrent requests per host for tile downloads. */
 private const val TILE_MAX_REQUESTS_PER_HOST = 6
@@ -77,10 +80,10 @@ object NetworkModule {
     /**
      * Provides an OkHttp client configured for batch tile downloads.
      *
-     * Has increased concurrency limits (6 requests, 6 per host) to
-     * download tiles efficiently while respecting server limits.
-     * Rate limiting (50ms delay between requests) is handled at the
-     * download service layer, not the HTTP client.
+     * Has increased concurrency limits (18 requests, 6 per host) to
+     * download tiles efficiently while respecting server limits. The
+     * download service keeps this many requests in flight and handles
+     * rate limiting (50ms between request starts) itself.
      */
     @Provides
     @Singleton

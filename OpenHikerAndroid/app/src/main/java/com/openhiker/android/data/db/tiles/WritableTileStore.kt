@@ -29,7 +29,7 @@ import java.io.Closeable
  * Read-write MBTiles database for downloading and storing map tiles.
  *
  * Creates a new MBTiles file with the standard schema (metadata + tiles tables),
- * then supports batch tile insertion with transaction control. Uses compiled
+ * then supports batch tile insertion, one transaction per batch. Uses compiled
  * [SQLiteStatement] for efficient bulk inserts.
  *
  * After downloads are complete, the file can be opened with [TileStore] for
@@ -87,50 +87,37 @@ class WritableTileStore(private val path: String) : Closeable {
     }
 
     /**
-     * Inserts a tile into the database.
+     * Inserts a batch of tiles in a single transaction.
      *
-     * Converts the slippy map Y-coordinate to TMS convention before inserting.
-     * Uses a pre-compiled statement for batch insertion performance.
+     * Converts each slippy map Y-coordinate to TMS convention before inserting, and
+     * uses a pre-compiled statement for speed. Either the whole batch is stored or,
+     * if an insert fails, none of it.
      *
-     * @param coordinate The tile coordinate (slippy map convention).
-     * @param data The tile image data (PNG bytes).
+     * The transaction begins and ends inside this one call on purpose: Android binds
+     * a transaction to the thread that began it, so it must never stay open across a
+     * coroutine suspension (the coroutine may resume on another thread, whose writes
+     * would then wait forever for the database connection).
+     *
+     * @param tiles Tile coordinates (slippy map convention) with their image data.
      * @throws TileStoreError.DatabaseNotOpen If the database is not open.
      */
-    fun insertTile(coordinate: TileCoordinate, data: ByteArray) {
+    fun insertTiles(tiles: List<Pair<TileCoordinate, ByteArray>>) {
+        val database = db ?: throw TileStoreError.DatabaseNotOpen()
         val statement = insertStatement ?: throw TileStoreError.DatabaseNotOpen()
 
-        statement.bindLong(1, coordinate.z.toLong())
-        statement.bindLong(2, coordinate.x.toLong())
-        statement.bindLong(3, coordinate.tmsY.toLong())
-        statement.bindBlob(4, data)
-        statement.executeInsert()
-    }
-
-    /**
-     * Begins a database transaction for batch tile inserts.
-     *
-     * Wrapping multiple [insertTile] calls in a transaction dramatically
-     * improves write performance (100+ tiles per transaction recommended).
-     */
-    fun beginTransaction() {
-        db?.beginTransaction() ?: throw TileStoreError.DatabaseNotOpen()
-    }
-
-    /**
-     * Commits the current transaction, persisting all inserted tiles.
-     */
-    fun commitTransaction() {
-        db?.let {
-            it.setTransactionSuccessful()
-            it.endTransaction()
-        } ?: throw TileStoreError.DatabaseNotOpen()
-    }
-
-    /**
-     * Rolls back the current transaction, discarding all inserted tiles.
-     */
-    fun rollbackTransaction() {
-        db?.endTransaction() ?: throw TileStoreError.DatabaseNotOpen()
+        database.beginTransaction()
+        try {
+            for ((coordinate, data) in tiles) {
+                statement.bindLong(1, coordinate.z.toLong())
+                statement.bindLong(2, coordinate.x.toLong())
+                statement.bindLong(3, coordinate.tmsY.toLong())
+                statement.bindBlob(4, data)
+                statement.executeInsert()
+            }
+            database.setTransactionSuccessful()
+        } finally {
+            database.endTransaction()
+        }
     }
 
     /**
