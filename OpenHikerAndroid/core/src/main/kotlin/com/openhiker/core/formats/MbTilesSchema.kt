@@ -84,6 +84,16 @@ object MbTilesSchema {
     /** Default view centre metadata key (format: "lon,lat,zoom"). */
     const val META_KEY_CENTER = "center"
 
+    /** Copyright/attribution text metadata key. Written by the iOS app, read by both. */
+    const val META_KEY_ATTRIBUTION = "attribution"
+
+    /**
+     * Metadata key for the id of the tile server the tiles came from
+     * (see `TileServer.id`). An OpenHiker addition, not part of the MBTiles
+     * specification.
+     */
+    const val META_KEY_TILE_SERVER = "tile_server"
+
     // ── DDL statements ─────────────────────────────────────────────
 
     /** SQL to create the metadata table. */

@@ -19,6 +19,8 @@
 package com.openhiker.core.model
 
 import com.openhiker.core.geo.BoundingBox
+import com.openhiker.core.geo.TileCoordinate
+import com.openhiker.core.geo.TileRange
 import com.openhiker.core.util.FormatUtils
 import kotlinx.serialization.Serializable
 
@@ -104,6 +106,20 @@ data class RegionMetadata(
 ) {
     /** Zoom level range as an IntRange. */
     val zoomLevels: IntRange get() = minZoom..maxZoom
+
+    /**
+     * Checks whether this region could hold a tile, without opening its tile file.
+     *
+     * True when the tile's zoom level was downloaded and the tile lies inside the
+     * tile range the region's bounding box covers at that zoom. The tile can still
+     * be missing from the file (a download that failed for that tile), so a true
+     * result means "worth asking", not "is there".
+     *
+     * @param tile The tile coordinate (slippy map convention).
+     * @return True if the tile is within this region's zoom levels and extent.
+     */
+    fun mayContain(tile: TileCoordinate): Boolean =
+        tile.z in zoomLevels && TileRange.fromBoundingBox(boundingBox, tile.z).contains(tile)
 
     /**
      * Checks whether a coordinate falls within this region's bounding box.
