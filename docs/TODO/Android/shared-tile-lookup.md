@@ -23,6 +23,11 @@ looked at while choosing the region.
 - Cached tiles are kept 30 days whatever the server asks for, an expired tile is still used when the network
   fails, and error responses are never cached.
 - The region download takes local tiles first, without the request rate limit.
+- The online maps reload their tiles when the network comes back (`onlineStates(...).networkReturns()` in
+  `util/NetworkReturns.kt`). MapLibre 11.5.2 asks for a tile once and never again after a failure, and it
+  keeps a source's tiles, failed ones included, until the source is a different one. The online style is
+  therefore generated in code (`TileServer.mapStyleJson(generation)`, replacing the three files in
+  `assets/styles/`), and each reload names the source differently.
 
 ## Checked on an emulator (Medium Phone, API 36.1), 2026-12-24
 
@@ -35,11 +40,19 @@ looked at while choosing the region.
 - Still in airplane mode, a second download of the same area completed all 44 tiles from the first region.
 - `HttpRequestUtil.setOkHttpClient` must be called after `MapLibre.getInstance`; before it the app crashes
   at startup.
+- Map opened in airplane mode and left 75 seconds, then airplane mode switched off: before the reload was
+  added no tile appeared within 3 minutes; with it the map was drawn 13 seconds after the switch (3 seconds
+  for the network, the rest for Android to confirm it and for the tiles). Telling MapLibre "offline" then
+  "online", and loading the same style again, were both tried first and changed nothing.
+- With airplane mode on and MapLibre's ambient cache deleted, the online map drew from the shared tile
+  cache. The region selector map loads with the generated style.
 
 ## Left open
 
 - Not checked on a physical phone.
-- Not checked by hand: a download fed only by the browse cache (covered by `TileHttpClientTest`), and how
-  quickly tiles appear after the network returns now that MapLibre no longer waits for a connectivity event.
+- Not checked by hand: a download fed only by the browse cache (covered by `TileHttpClientTest`).
+- A tile that fails while the network is up (server error, timeout) stays blank until the map is moved
+  away and back, as before this work: that is how MapLibre 11.5.2 treats any failed tile.
+- The reload on network return puts the camera back to the last position the map came to rest at.
 - The routing-graph step after the tiles took about 47 of the 74 seconds of a 44-tile download on the
   emulator. It is outside this work.

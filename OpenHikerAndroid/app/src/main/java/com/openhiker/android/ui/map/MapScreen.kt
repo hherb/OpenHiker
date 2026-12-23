@@ -44,6 +44,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -59,6 +60,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.openhiker.android.ui.components.RequestLocationPermission
 import com.openhiker.android.ui.components.TileSourceSelector
 import com.openhiker.android.ui.components.hasLocationPermission
+import com.openhiker.android.util.networkReturns
+import com.openhiker.android.util.onlineStates
 import com.openhiker.core.geo.BoundingBox
 import com.openhiker.core.model.TileServer
 import org.maplibre.android.MapLibre
@@ -181,11 +184,18 @@ fun MapScreen(
         }
     }
 
-    // Load style when map mode changes
-    LaunchedEffect(mapMode) {
+    // Reload the style under a new source name, and with it every tile, each time the
+    // network comes back: MapLibre does not ask again for a tile that failed without one.
+    var tileReloads by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        onlineStates(context).networkReturns().collect { tileReloads++ }
+    }
+
+    // Load style when map mode changes or the network comes back
+    LaunchedEffect(mapMode, tileReloads) {
         // Reset location component state when style changes
         locationComponentActive = false
-        val styleUri = viewModel.getStyleUri()
+        val styleJson = viewModel.getStyleJson(tileReloads)
         mapView.getMapAsync { map ->
             mapLibreMap = map
 
@@ -196,15 +206,7 @@ fun MapScreen(
                 .zoom(cameraState.zoom)
                 .build()
 
-            // Determine style loading method
-            val isOfflineJson = mapMode is MapMode.Offline
-            val styleBuilder = if (isOfflineJson) {
-                Style.Builder().fromJson(styleUri)
-            } else {
-                Style.Builder().fromUri(styleUri)
-            }
-
-            map.setStyle(styleBuilder) { style ->
+            map.setStyle(Style.Builder().fromJson(styleJson)) { style ->
                 // Enable location component if permission is already granted
                 if (locationGranted) {
                     enableLocationComponent(map, style, context)

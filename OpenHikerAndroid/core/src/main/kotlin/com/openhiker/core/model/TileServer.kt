@@ -20,6 +20,12 @@ package com.openhiker.core.model
 
 import com.openhiker.core.geo.TileCoordinate
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import kotlin.math.abs
 
 /**
@@ -48,6 +54,9 @@ data class TileServer(
     companion object {
         /** Standard raster tile size in pixels. */
         const val TILE_SIZE_PIXELS = 256
+
+        /** Version of the MapLibre style specification that [mapStyleJson] writes. */
+        private const val MAP_STYLE_VERSION = 8
 
         /** OpenTopoMap — topographic contour map with hiking trails. */
         val OPEN_TOPO_MAP = TileServer(
@@ -176,5 +185,42 @@ data class TileServer(
         }
 
         return url
+    }
+
+    /**
+     * Builds the MapLibre style that draws this server's tiles in an online map.
+     *
+     * The style has one raster source, with one tile URL per subdomain, and one
+     * layer that draws it.
+     *
+     * @param generation A counter that becomes part of the source's name. MapLibre
+     *   keeps the tiles of a source for as long as its name stays the same, including
+     *   tiles that failed to load, which it never requests again. Passing a new value
+     *   makes it discard them all and request every visible tile afresh.
+     * @return A complete MapLibre style document as a JSON string.
+     */
+    fun mapStyleJson(generation: Int = 0): String {
+        val sourceId = "$id-$generation"
+        val tileUrls = subdomains.map { urlTemplate.replace("{s}", it) }
+            .ifEmpty { listOf(urlTemplate) }
+
+        return buildJsonObject {
+            put("version", MAP_STYLE_VERSION)
+            putJsonObject("sources") {
+                putJsonObject(sourceId) {
+                    put("type", "raster")
+                    putJsonArray("tiles") { tileUrls.forEach { add(it) } }
+                    put("tileSize", tileSize)
+                    put("attribution", attribution)
+                }
+            }
+            putJsonArray("layers") {
+                addJsonObject {
+                    put("id", sourceId)
+                    put("type", "raster")
+                    put("source", sourceId)
+                }
+            }
+        }.toString()
     }
 }

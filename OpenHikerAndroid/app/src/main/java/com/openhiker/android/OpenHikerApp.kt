@@ -99,6 +99,8 @@ class OpenHikerApp : Application(), Configuration.Provider {
             // they would never reach the client that can answer them from downloaded
             // regions and the tile cache. Telling it the device is always connected lets
             // every request through; without a network the client fails the rest at once.
+            // MapLibre does not retry a failed tile, so the map screens reload their
+            // tiles when the network comes back (see networkReturns).
             MapLibre.setConnected(true)
             OfflineManager.getInstance(this).setMaximumAmbientCacheSize(
                 MAP_CACHE_SIZE_BYTES,
