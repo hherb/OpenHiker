@@ -83,8 +83,9 @@ class OpenHikerApp : Application(), Configuration.Provider {
      * Initializes MapLibre with the app's tile HTTP client and an optimised tile
      * cache configuration.
      *
-     * The HTTP client must be set before the first map is created, so that every
-     * tile request goes through the shared tile lookup.
+     * The HTTP client is set right after [MapLibre.getInstance] (MapLibre's HTTP
+     * layer fails to load before that) and before the first map is created, so that
+     * every tile request goes through the shared tile lookup.
      *
      * Sets the offline tile cache size to [MAP_CACHE_SIZE_BYTES] (50 MB)
      * which is sufficient for caching recently viewed tiles during online
@@ -92,8 +93,13 @@ class OpenHikerApp : Application(), Configuration.Provider {
      */
     private fun initMapLibre() {
         try {
-            HttpRequestUtil.setOkHttpClient(tileBrowseClient)
             MapLibre.getInstance(this)
+            HttpRequestUtil.setOkHttpClient(tileBrowseClient)
+            // MapLibre holds tile requests back while Android reports no connectivity, so
+            // they would never reach the client that can answer them from downloaded
+            // regions and the tile cache. Telling it the device is always connected lets
+            // every request through; without a network the client fails the rest at once.
+            MapLibre.setConnected(true)
             OfflineManager.getInstance(this).setMaximumAmbientCacheSize(
                 MAP_CACHE_SIZE_BYTES,
                 object : OfflineManager.FileSourceCallback {
