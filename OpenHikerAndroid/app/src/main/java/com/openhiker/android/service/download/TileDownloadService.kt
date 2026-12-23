@@ -115,7 +115,7 @@ class TileDownloadService @Inject constructor(
 
         val store = WritableTileStore(mbtilesPath)
         try {
-            store.create(name, boundingBox, minZoom, maxZoom)
+            store.create(name, boundingBox, minZoom, maxZoom, tileServer.id)
 
             val allTiles = mutableListOf<TileCoordinate>()
             for (zoom in minZoom..maxZoom) {

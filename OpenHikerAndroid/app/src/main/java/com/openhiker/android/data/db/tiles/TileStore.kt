@@ -22,6 +22,7 @@ import android.database.sqlite.SQLiteDatabase
 import com.openhiker.core.formats.MbTilesSchema
 import com.openhiker.core.geo.BoundingBox
 import com.openhiker.core.geo.TileCoordinate
+import com.openhiker.core.model.TileServer
 import java.io.Closeable
 import java.io.File
 
@@ -44,6 +45,7 @@ sealed class TileStoreError(message: String) : Exception(message) {
  * @property maxZoom Maximum available zoom level.
  * @property bounds Geographic extent, or null if not specified.
  * @property center Default view centre, or null if not specified.
+ * @property tileServerId Id of the tile server the tiles came from (see [TileServer.id]).
  */
 data class MbTilesMetadata(
     val name: String? = null,
@@ -51,7 +53,8 @@ data class MbTilesMetadata(
     val minZoom: Int = 0,
     val maxZoom: Int = 22,
     val bounds: BoundingBox? = null,
-    val center: Triple<Double, Double, Int>? = null // lat, lon, zoom
+    val center: Triple<Double, Double, Int>? = null, // lat, lon, zoom
+    val tileServerId: String = TileServer.OPEN_TOPO_MAP.id
 )
 
 /**
@@ -215,7 +218,11 @@ class TileStore(private val path: String) : Closeable {
             minZoom = metadataMap[MbTilesSchema.META_KEY_MIN_ZOOM]?.toIntOrNull() ?: 0,
             maxZoom = metadataMap[MbTilesSchema.META_KEY_MAX_ZOOM]?.toIntOrNull() ?: 22,
             bounds = bounds,
-            center = center
+            center = center,
+            tileServerId = TileServer.idFromMetadata(
+                tileServerId = metadataMap[MbTilesSchema.META_KEY_TILE_SERVER],
+                attribution = metadataMap[MbTilesSchema.META_KEY_ATTRIBUTION]
+            )
         )
     }
 }

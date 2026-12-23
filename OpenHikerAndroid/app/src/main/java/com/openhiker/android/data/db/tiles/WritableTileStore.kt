@@ -55,9 +55,17 @@ class WritableTileStore(private val path: String) : Closeable {
      * @param bounds Geographic extent of the region.
      * @param minZoom Minimum zoom level being downloaded.
      * @param maxZoom Maximum zoom level being downloaded.
+     * @param tileServerId Id of the tile server the tiles are downloaded from, recorded
+     *   so the region can later supply tiles to a map browsing the same server.
      * @throws TileStoreError.DatabaseError If the database cannot be created.
      */
-    fun create(name: String, bounds: BoundingBox, minZoom: Int, maxZoom: Int) {
+    fun create(
+        name: String,
+        bounds: BoundingBox,
+        minZoom: Int,
+        maxZoom: Int,
+        tileServerId: String
+    ) {
         try {
             db = SQLiteDatabase.openOrCreateDatabase(path, null)
             val database = db!!
@@ -70,6 +78,7 @@ class WritableTileStore(private val path: String) : Closeable {
             insertMetadata(MbTilesSchema.META_KEY_FORMAT, "png")
             insertMetadata(MbTilesSchema.META_KEY_MIN_ZOOM, minZoom.toString())
             insertMetadata(MbTilesSchema.META_KEY_MAX_ZOOM, maxZoom.toString())
+            insertMetadata(MbTilesSchema.META_KEY_TILE_SERVER, tileServerId)
             insertMetadata(
                 MbTilesSchema.META_KEY_BOUNDS,
                 "${bounds.west},${bounds.south},${bounds.east},${bounds.north}"
