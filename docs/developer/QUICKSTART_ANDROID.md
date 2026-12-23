@@ -169,7 +169,7 @@ The `core` module is a pure Kotlin JVM library (JDK 21 toolchain) with zero Andr
 └──────────────────────────────────────────────────────────┘
 ```
 
-1. **User selects a region** on the map → `TileDownloadService` fetches tiles from OpenTopoMap in parallel with rate limiting (up to 18 requests in flight, a new one at most every 50ms) → tiles stored in MBTiles via `WritableTileStore`
+1. **User selects a region** on the map → `TileDownloadService` takes the tiles the device already has (other downloaded regions of the same tile server, and the cache that browsing fills), then fetches the rest from OpenTopoMap in parallel with rate limiting (up to 18 requests in flight, a new one at most every 50ms) → tiles stored in MBTiles via `WritableTileStore`
 2. **Routing data is built** → `OSMDataDownloader` fetches trail data from Overpass API → `RoutingGraphBuilder` constructs a graph with Naismith's-rule edge costs → persisted in `RoutingStore`
 3. **User plans a route** → `AStarRouter` (in `core`) computes the path → `PlannedRouteStore` saves it
 4. **User starts hiking** → `HikeTrackingService` (foreground service) records GPS → track saved via `RouteRepository`
@@ -266,9 +266,18 @@ The map is rendered using **MapLibre Android SDK** (open-source fork of Mapbox G
 - GeoJSON overlays for region boundaries and routes
 - 50MB ambient tile cache configured at startup
 
+### Shared tile lookup
+
+Browsing and downloading load tiles through one OkHttp client (`buildTileClient` in `NetworkModule`; MapLibre gets a derived copy via `HttpRequestUtil.setOkHttpClient` in `OpenHikerApp`). A tile request is answered in this order:
+
+1. **A downloaded region** of the same tile server (`RegionTileLookup`, called from `LocalTileInterceptor`). Regions record their server in the MBTiles `metadata` table under `tile_server`; older files are read by their `attribution`, and as OpenTopoMap when they have none.
+2. **The disk cache** (`cacheDir/tile_http_cache`, 250 MB). Tiles are kept for 30 days whatever the server asks for; an expired tile is still used when the network fails. Error responses are never cached.
+3. **The network**, on the subdomain `TileServer.buildTileUrl` picks, so browse and download share cache entries.
+
 ### Tile download rate limiting
 
 `TileDownloadService` respects OpenStreetMap tile usage policy with:
+- **Local tiles first**: tiles the shared tile lookup can supply without the network are taken without the rate limit
 - **50ms minimum delay** between request starts (about 20 tiles/sec at most)
 - **18 concurrent requests** max, 6 per host across the three tile subdomains (same as iOS)
 - **Exponential backoff** retry (4 attempts: 2s, 4s, 8s, 16s delays)
