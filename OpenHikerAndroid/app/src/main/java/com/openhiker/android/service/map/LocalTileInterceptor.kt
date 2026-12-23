@@ -42,7 +42,8 @@ import java.net.HttpURLConnection
  *    subdomain [TileServer.buildTileUrl] picks for that tile. Callers pick subdomains
  *    in different ways; without this the same tile would be cached under several
  *    URLs and browsing and downloading would not share it.
- * 3. If the network fails, a cached copy is used even if it has expired.
+ * 3. If the network fails or the server answers with an error, a cached copy is
+ *    used even if it has expired.
  *
  * Requests that are not tile requests of one of [servers] pass through untouched.
  *
@@ -71,19 +72,39 @@ class LocalTileInterceptor(
         val canonical = request.newBuilder()
             .url(server.buildTileUrl(tile.x, tile.y, tile.z))
             .build()
-        return try {
+        val response = try {
             chain.proceed(canonical)
         } catch (e: IOException) {
-            val cached = chain.proceed(
-                canonical.newBuilder().cacheControl(CacheControl.FORCE_CACHE).build()
-            )
-            // 504 is how the HTTP cache says "nothing cached": report the real failure
-            if (cached.code == HttpURLConnection.HTTP_GATEWAY_TIMEOUT) {
-                cached.close()
-                throw e
-            }
-            cached
+            return cachedCopy(chain, canonical) ?: throw e
         }
+        // A request that asked for a cached copy only has had its answer already
+        if (response.isSuccessful || request.cacheControl.onlyIfCached) return response
+
+        // OkHttp allows one open response per call, so the error response is closed
+        // before the cache is asked; its body is kept in case there is no cached copy.
+        val errorBody = response.peekBody(Long.MAX_VALUE)
+        response.close()
+        return cachedCopy(chain, canonical) ?: response.newBuilder().body(errorBody).build()
+    }
+
+    /**
+     * Returns the cached copy of a tile, even an expired one, for when the server
+     * cannot be reached or answers with an error.
+     *
+     * @param chain The interceptor chain of the failed request.
+     * @param request The tile request that failed.
+     * @return The cached response, or null if the tile is not in the cache.
+     */
+    private fun cachedCopy(chain: Interceptor.Chain, request: Request): Response? {
+        val cached = chain.proceed(
+            request.newBuilder().cacheControl(CacheControl.FORCE_CACHE).build()
+        )
+        // 504 is how the HTTP cache says "nothing cached"
+        if (cached.code == HttpURLConnection.HTTP_GATEWAY_TIMEOUT) {
+            cached.close()
+            return null
+        }
+        return cached
     }
 
     /** Wraps tile data from a downloaded region as a successful HTTP response. */

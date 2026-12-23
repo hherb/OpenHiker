@@ -143,6 +143,27 @@ class TileHttpClientTest {
     }
 
     @Test
+    fun `an expired tile is still used when the server answers with an error`() {
+        server.enqueue(tile("first", ageDays = 31))
+        server.enqueue(MockResponse().setResponseCode(503))
+        get()
+
+        assertEquals(200 to "first", get())
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `the browse client keeps the cache but has its own limits`() {
+        val browse = NetworkModule.provideTileBrowseClient(client)
+
+        assertEquals(client.cache, browse.cache)
+        assertEquals(client.interceptors, browse.interceptors)
+        assertEquals(20, browse.dispatcher.maxRequestsPerHost)
+        assertEquals(10_000, browse.connectTimeoutMillis)
+        assertEquals(10_000, browse.readTimeoutMillis)
+    }
+
+    @Test
     fun `an error response is not cached`() {
         server.enqueue(tile("gone").setResponseCode(404))
         server.enqueue(tile("back"))

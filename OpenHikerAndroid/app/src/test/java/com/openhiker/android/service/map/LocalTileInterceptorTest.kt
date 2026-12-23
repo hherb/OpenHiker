@@ -19,6 +19,7 @@
 package com.openhiker.android.service.map
 
 import com.openhiker.core.geo.TileCoordinate
+import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -120,9 +121,47 @@ class LocalTileInterceptorTest {
     }
 
     @Test
+    fun `a server error falls back to a cache-only retry`() {
+        network = {
+            if (it.cacheControl.onlyIfCached) respond(it, "stale") else respond(it, "busy", 503)
+        }
+
+        val response = get(tileUrl)
+
+        assertEquals(200, response.code)
+        assertEquals("stale", response.body?.string())
+    }
+
+    @Test
+    fun `a server error with nothing cached is passed on`() {
+        network = {
+            if (it.cacheControl.onlyIfCached) respond(it, "", 504) else respond(it, "busy", 503)
+        }
+
+        val response = get(tileUrl)
+
+        assertEquals(503, response.code)
+        assertEquals("busy", response.body?.string())
+    }
+
+    @Test
+    fun `a cache-only request that misses is not retried`() {
+        network = { respond(it, "", code = 504) }
+
+        val response = client.newCall(
+            Request.Builder().url(tileUrl)
+                .cacheControl(CacheControl.Builder().onlyIfCached().build())
+                .build()
+        ).execute()
+
+        assertEquals(504, response.code)
+        assertEquals(1, sent.size)
+    }
+
+    @Test
     fun `a network failure with nothing cached rethrows the original error`() {
         network = {
-            if (it.cacheControl.onlyIfCached) respond(it, "", code = 504) else throw IOException("down")
+            if (it.cacheControl.onlyIfCached) respond(it, "", 504) else throw IOException("down")
         }
 
         val error = assertThrows(IOException::class.java) { get(tileUrl) }

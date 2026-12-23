@@ -82,6 +82,9 @@ private const val TILE_MAX_REQUESTS_PER_HOST = 6
 /** Maximum concurrent requests per host while browsing: MapLibre's own default. */
 private const val BROWSE_MAX_REQUESTS_PER_HOST = 20
 
+/** Connect and read timeout in seconds while browsing: MapLibre's own default. */
+private const val BROWSE_TIMEOUT_SECONDS = 10L
+
 /** Name of the tile HTTP cache directory inside the app's cache directory. */
 private const val TILE_CACHE_DIR = "tile_http_cache"
 
@@ -225,7 +228,9 @@ object NetworkModule {
      * Derived from the download client, so browsing shares its disk cache, its
      * downloaded-region lookup and its connections. It has its own dispatcher with
      * MapLibre's usual per-host limit, so the map neither loads fewer tiles at once
-     * than MapLibre would by default nor queues behind a running region download.
+     * than MapLibre would by default nor queues behind a running region download, and
+     * MapLibre's usual short timeouts, so on a weak signal a tile fails over to its
+     * cached copy quickly instead of after the download's long timeouts.
      */
     @Provides
     @Singleton
@@ -233,6 +238,8 @@ object NetworkModule {
     fun provideTileBrowseClient(@TileDownloadClient downloadClient: OkHttpClient): OkHttpClient =
         downloadClient.newBuilder()
             .dispatcher(Dispatcher().apply { maxRequestsPerHost = BROWSE_MAX_REQUESTS_PER_HOST })
+            .connectTimeout(BROWSE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .readTimeout(BROWSE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             .build()
 
     /**
