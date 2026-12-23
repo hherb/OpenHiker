@@ -18,13 +18,26 @@
 
 package com.openhiker.android.di
 
+import android.content.Context
+import com.openhiker.android.data.db.tiles.RegionTileLookup
+import com.openhiker.android.data.db.tiles.openRegionStore
+import com.openhiker.android.data.repository.RegionRepository
+import com.openhiker.android.service.map.LocalTileInterceptor
+import com.openhiker.core.geo.TileCoordinate
+import com.openhiker.core.model.TileServer
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import okhttp3.Cache
+import okhttp3.CacheControl
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
+import okhttp3.Response
 import okhttp3.logging.HttpLoggingInterceptor
+import java.io.File
+import java.net.HttpURLConnection
 import java.util.concurrent.TimeUnit
 import javax.inject.Qualifier
 import javax.inject.Singleton
@@ -36,6 +49,14 @@ import javax.inject.Singleton
 @Qualifier
 @Retention(AnnotationRetention.BINARY)
 annotation class TileDownloadClient
+
+/**
+ * Qualifier for the OkHttp client MapLibre uses to load tiles while browsing the map.
+ * Shares the tile cache and the downloaded-region lookup with [TileDownloadClient].
+ */
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
+annotation class TileBrowseClient
 
 /**
  * Qualifier for the general-purpose OkHttp client.
@@ -58,6 +79,21 @@ private const val TILE_MAX_REQUESTS = 18
 /** Maximum concurrent requests per host for tile downloads. */
 private const val TILE_MAX_REQUESTS_PER_HOST = 6
 
+/** Maximum concurrent requests per host while browsing: MapLibre's own default. */
+private const val BROWSE_MAX_REQUESTS_PER_HOST = 20
+
+/** Name of the tile HTTP cache directory inside the app's cache directory. */
+private const val TILE_CACHE_DIR = "tile_http_cache"
+
+/** Maximum size of the tile HTTP cache in bytes (250 MB). */
+private const val TILE_CACHE_MAX_BYTES = 250L * 1024L * 1024L
+
+/**
+ * How long a cached tile is used before it is fetched again, in days. Tile servers
+ * ask for 1 to 7; trail maps change slowly, and a longer life spares the servers.
+ */
+private const val TILE_CACHE_MAX_AGE_DAYS = 30
+
 /** Connection timeout in seconds for general HTTP calls. */
 private const val CONNECT_TIMEOUT_SECONDS = 30L
 
@@ -65,47 +101,139 @@ private const val CONNECT_TIMEOUT_SECONDS = 30L
 private const val READ_TIMEOUT_SECONDS = 60L
 
 /**
+ * Builds the OkHttp client that map tiles are loaded with.
+ *
+ * A tile request is answered in this order: a downloaded region of the same tile
+ * server ([localTile]), then the disk cache in [cacheDir], then the network, whose
+ * answer is stored in the cache. See [LocalTileInterceptor].
+ *
+ * @param cacheDir Directory for the HTTP disk cache.
+ * @param maxRequests Maximum number of requests in flight at once.
+ * @param maxRequestsPerHost Maximum number of requests in flight to one host.
+ * @param localTile Returns a tile from a downloaded region, or null if none has it.
+ * @param servers The tile servers whose requests get this treatment.
+ * @return The configured client.
+ */
+internal fun buildTileClient(
+    cacheDir: File,
+    maxRequests: Int,
+    maxRequestsPerHost: Int,
+    localTile: (serverId: String, tile: TileCoordinate) -> ByteArray?,
+    servers: List<TileServer> = TileServer.ALL
+): OkHttpClient {
+    val dispatcher = Dispatcher().apply {
+        this.maxRequests = maxRequests
+        this.maxRequestsPerHost = maxRequestsPerHost
+    }
+
+    return OkHttpClient.Builder()
+        .dispatcher(dispatcher)
+        .cache(Cache(cacheDir, TILE_CACHE_MAX_BYTES))
+        .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .addInterceptor { chain ->
+            val request = chain.request().newBuilder()
+                .header("User-Agent", USER_AGENT)
+                .build()
+            chain.proceed(request)
+        }
+        .addInterceptor(LocalTileInterceptor(localTile, servers))
+        .addNetworkInterceptor { chain ->
+            withTileCacheLifetime(chain.proceed(chain.request()), servers)
+        }
+        .build()
+}
+
+/**
+ * Replaces a tile response's cache lifetime with the app's own.
+ *
+ * A tile that arrived (200) or was confirmed unchanged (304) is kept for
+ * [TILE_CACHE_MAX_AGE_DAYS], whatever the server asked for. Any other answer to a
+ * tile request (not found, rate limited, server error) is not stored at all, so the
+ * next request asks the server again. Responses that are not tiles are left alone.
+ *
+ * @param response A response fresh from the network.
+ * @param servers The tile servers whose responses are treated as tiles.
+ * @return The response, with its `Cache-Control` header replaced if it is a tile.
+ */
+private fun withTileCacheLifetime(response: Response, servers: List<TileServer>): Response {
+    TileServer.parseTileUrl(response.request.url.toString(), servers) ?: return response
+
+    val isTile = response.code == HttpURLConnection.HTTP_OK ||
+        response.code == HttpURLConnection.HTTP_NOT_MODIFIED
+    val cacheControl = if (isTile) {
+        CacheControl.Builder().maxAge(TILE_CACHE_MAX_AGE_DAYS, TimeUnit.DAYS).build()
+    } else {
+        CacheControl.Builder().noStore().build()
+    }
+    return response.newBuilder().header("Cache-Control", cacheControl.toString()).build()
+}
+
+/**
  * Hilt module providing network-related dependencies.
  *
- * Provides two OkHttp clients:
+ * Provides three OkHttp clients:
  * - [TileDownloadClient]: Optimized for concurrent tile downloads with higher limits
+ * - [TileBrowseClient]: The same tile handling, with limits suited to map browsing
  * - [GeneralClient]: Standard client for API calls with logging
  *
- * Both clients include the OpenHiker User-Agent header for tile server compliance.
+ * All clients include the OpenHiker User-Agent header for tile server compliance.
  */
 @Module
 @InstallIn(SingletonComponent::class)
 object NetworkModule {
 
     /**
-     * Provides an OkHttp client configured for batch tile downloads.
+     * Provides the lookup that finds tiles in the regions the user has downloaded.
      *
-     * Has increased concurrency limits (18 requests, 6 per host) to
-     * download tiles efficiently while respecting server limits. The
-     * download service keeps this many requests in flight and handles
-     * rate limiting (50ms between request starts) itself.
+     * It reads the region list from [RegionRepository] on every lookup, so regions
+     * downloaded or deleted while the app runs are picked up without further wiring.
+     */
+    @Provides
+    @Singleton
+    fun provideRegionTileLookup(regionRepository: RegionRepository): RegionTileLookup =
+        RegionTileLookup(
+            regions = { regionRepository.regions.value },
+            open = { region -> openRegionStore(regionRepository.mbtilesPath(region.id)) }
+        )
+
+    /**
+     * Provides the OkHttp client for batch tile downloads.
+     *
+     * See [buildTileClient] for what it does before going to the network. Has
+     * increased concurrency limits (18 requests, 6 per host) to download tiles
+     * efficiently while respecting server limits. The download service keeps this
+     * many requests in flight and handles rate limiting (50ms between request
+     * starts) itself.
      */
     @Provides
     @Singleton
     @TileDownloadClient
-    fun provideTileDownloadClient(): OkHttpClient {
-        val dispatcher = Dispatcher().apply {
-            maxRequests = TILE_MAX_REQUESTS
-            maxRequestsPerHost = TILE_MAX_REQUESTS_PER_HOST
-        }
+    fun provideTileDownloadClient(
+        @ApplicationContext context: Context,
+        regionTileLookup: RegionTileLookup
+    ): OkHttpClient = buildTileClient(
+        cacheDir = File(context.cacheDir, TILE_CACHE_DIR),
+        maxRequests = TILE_MAX_REQUESTS,
+        maxRequestsPerHost = TILE_MAX_REQUESTS_PER_HOST,
+        localTile = regionTileLookup::tile
+    )
 
-        return OkHttpClient.Builder()
-            .dispatcher(dispatcher)
-            .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-            .addInterceptor { chain ->
-                val request = chain.request().newBuilder()
-                    .header("User-Agent", USER_AGENT)
-                    .build()
-                chain.proceed(request)
-            }
+    /**
+     * Provides the OkHttp client MapLibre loads browse tiles with.
+     *
+     * Derived from the download client, so browsing shares its disk cache, its
+     * downloaded-region lookup and its connections. It has its own dispatcher with
+     * MapLibre's usual per-host limit, so the map neither loads fewer tiles at once
+     * than MapLibre would by default nor queues behind a running region download.
+     */
+    @Provides
+    @Singleton
+    @TileBrowseClient
+    fun provideTileBrowseClient(@TileDownloadClient downloadClient: OkHttpClient): OkHttpClient =
+        downloadClient.newBuilder()
+            .dispatcher(Dispatcher().apply { maxRequestsPerHost = BROWSE_MAX_REQUESTS_PER_HOST })
             .build()
-    }
 
     /**
      * Provides a general-purpose OkHttp client for API calls.

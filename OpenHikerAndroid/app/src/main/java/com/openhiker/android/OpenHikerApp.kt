@@ -22,8 +22,11 @@ import android.app.Application
 import android.util.Log
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
+import com.openhiker.android.di.TileBrowseClient
 import dagger.hilt.android.HiltAndroidApp
+import okhttp3.OkHttpClient
 import org.maplibre.android.MapLibre
+import org.maplibre.android.module.http.HttpRequestUtil
 import org.maplibre.android.offline.OfflineManager
 import javax.inject.Inject
 
@@ -51,6 +54,14 @@ class OpenHikerApp : Application(), Configuration.Provider {
     @Inject
     lateinit var workerFactory: HiltWorkerFactory
 
+    /**
+     * HTTP client MapLibre loads browse tiles with. It answers from downloaded regions
+     * and the shared tile cache before the network (see `NetworkModule`).
+     */
+    @Inject
+    @field:TileBrowseClient
+    lateinit var tileBrowseClient: OkHttpClient
+
     override fun onCreate() {
         super.onCreate()
         initMapLibre()
@@ -69,7 +80,11 @@ class OpenHikerApp : Application(), Configuration.Provider {
             .build()
 
     /**
-     * Initializes MapLibre with an optimised tile cache configuration.
+     * Initializes MapLibre with the app's tile HTTP client and an optimised tile
+     * cache configuration.
+     *
+     * The HTTP client must be set before the first map is created, so that every
+     * tile request goes through the shared tile lookup.
      *
      * Sets the offline tile cache size to [MAP_CACHE_SIZE_BYTES] (50 MB)
      * which is sufficient for caching recently viewed tiles during online
@@ -77,6 +92,7 @@ class OpenHikerApp : Application(), Configuration.Provider {
      */
     private fun initMapLibre() {
         try {
+            HttpRequestUtil.setOkHttpClient(tileBrowseClient)
             MapLibre.getInstance(this)
             OfflineManager.getInstance(this).setMaximumAmbientCacheSize(
                 MAP_CACHE_SIZE_BYTES,
