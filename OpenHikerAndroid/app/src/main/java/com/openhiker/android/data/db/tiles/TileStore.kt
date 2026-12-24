@@ -19,12 +19,15 @@
 package com.openhiker.android.data.db.tiles
 
 import android.database.sqlite.SQLiteDatabase
+import android.util.Log
 import com.openhiker.core.formats.MbTilesSchema
 import com.openhiker.core.geo.BoundingBox
 import com.openhiker.core.geo.TileCoordinate
 import com.openhiker.core.model.TileServer
 import java.io.Closeable
 import java.io.File
+
+private const val TAG = "TileStore"
 
 /**
  * Errors that can occur during MBTiles tile operations.
@@ -92,11 +95,13 @@ class TileStore(private val path: String) : Closeable {
             throw TileStoreError.FileNotFound(path)
         }
         try {
+            // Android's default handler deletes a database it finds damaged. A region
+            // with one bad page still has most of its tiles, so only log it.
             db = SQLiteDatabase.openDatabase(
                 path,
                 null,
                 SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS
-            )
+            ) { Log.e(TAG, "Region tile file is damaged: $path") }
             metadata = loadMetadata()
         } catch (e: Exception) {
             throw TileStoreError.DatabaseError(e.message ?: "Failed to open database")

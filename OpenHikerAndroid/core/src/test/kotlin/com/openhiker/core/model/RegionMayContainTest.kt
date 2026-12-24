@@ -25,6 +25,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/** Tests [RegionMetadata.mayContain]: which tiles a region can supply. */
 class RegionMayContainTest {
 
     private val region = RegionMetadata(

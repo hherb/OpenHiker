@@ -23,6 +23,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
+/** Tests reading a tile URL back into server and tile, and telling a file's tile server. */
 class TileServerUrlTest {
 
     private val tile = TileCoordinate(x = 17421, y = 11489, z = 15)
@@ -52,7 +53,12 @@ class TileServerUrlTest {
             "https://a.tile.opentopomap.org/15/17421/11489.png?v=2",
             "https://a.tile.opentopomap.org/15/17421/11489@2x.png",
             "https://a.tile.opentopomap.org/15/17421/abc.png",
-            "http://a.tile.opentopomap.org/15/17421/11489.png"
+            "http://a.tile.opentopomap.org/15/17421/11489.png",
+            // Not tiles of their zoom level: column past the edge, zoom past the
+            // maximum, column too large for an Int
+            "https://a.tile.opentopomap.org/1/2/0.png",
+            "https://a.tile.opentopomap.org/23/1/1.png",
+            "https://a.tile.opentopomap.org/15/99999999999/1.png"
         ).forEach { assertNull(it, TileServer.parseTileUrl(it)) }
     }
 

@@ -165,7 +165,7 @@ fun RegionSelectorScreen(
         onlineStates(context).networkReturns().collect { tileReloads++ }
     }
 
-    // Setup map
+    // Set the map style, again each time the network comes back
     LaunchedEffect(tileReloads) {
         val styleJson = TileServer.OPEN_TOPO_MAP.mapStyleJson(tileReloads)
         mapView.getMapAsync { map ->
@@ -587,6 +587,14 @@ private fun RegionSelectorSheet(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.primary
                 )
+                if (downloadProgress.missingTiles > 0) {
+                    Text(
+                        text = "${downloadProgress.missingTiles} of " +
+                            "${downloadProgress.totalTiles} tiles could not be downloaded.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
                 Spacer(modifier = Modifier.height(8.dp))
                 Button(
                     onClick = onNavigateBack,

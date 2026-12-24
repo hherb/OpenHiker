@@ -84,7 +84,11 @@ object MbTilesSchema {
     /** Default view centre metadata key (format: "lon,lat,zoom"). */
     const val META_KEY_CENTER = "center"
 
-    /** Copyright/attribution text metadata key. Written by the iOS app, read by both. */
+    /**
+     * Copyright/attribution text metadata key. Written by the iOS app only. The Android
+     * app reads it to work out which tile server an older file came from (see
+     * `TileServer.idFromMetadata`).
+     */
     const val META_KEY_ATTRIBUTION = "attribution"
 
     /**

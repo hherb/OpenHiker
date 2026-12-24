@@ -178,6 +178,12 @@ data class RegionDownloadProgress(
 
     /** Whether the download has failed. */
     val hasFailed: Boolean get() = status is DownloadStatus.FAILED
+
+    /**
+     * Number of tiles not downloaded. Once the download is complete, these are the
+     * tiles that could not be had and are missing from the region.
+     */
+    val missingTiles: Int get() = totalTiles - downloadedTiles
 }
 
 /**

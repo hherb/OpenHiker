@@ -27,6 +27,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/**
+ * Tests [RegionTileLookup] with stand-in regions: which regions are opened, read and
+ * closed for a tile, and what a failing region does to the lookup.
+ */
 class RegionTileLookupTest {
 
     private val bytes = byteArrayOf(1, 2, 3)
@@ -42,7 +46,8 @@ class RegionTileLookupTest {
     private val closed = mutableListOf<String>()
 
     private val lookup = RegionTileLookup(
-        // A fresh list each time, as the repository's StateFlow hands out
+        // A snapshot, not the mutable list: the repository's StateFlow holds a new list
+        // after every change and never one that is mutated in place
         regions = { regions.toList() },
         open = { region ->
             opens += region.id
@@ -62,6 +67,7 @@ class RegionTileLookupTest {
         }
     )
 
+    /** A region around Innsbruck, zoom 12 to 15, that contains [inside]. */
     private fun region(id: String) = RegionMetadata(
         id = id,
         name = id,
@@ -114,6 +120,38 @@ class RegionTileLookupTest {
 
         assertArrayEquals(bytes, lookup.tile("opentopomap", inside))
         assertEquals(listOf("a", "b"), reads)
+    }
+
+    @Test
+    fun `a region whose read throws is closed and not read again`() {
+        regions += listOf(region("a"), region("b"))
+        failingReads += "a"
+        tiles["b"] = bytes
+        lookup.tile("opentopomap", inside)
+
+        lookup.tile("opentopomap", inside)
+
+        assertEquals(listOf("a"), closed)
+        assertEquals(listOf("a", "b", "b"), reads)
+    }
+
+    @Test
+    fun `a region that failed is tried again after the region list changes`() {
+        regions += region("a")
+        unopenable += "a"
+        assertNull(lookup.tile("opentopomap", inside))
+
+        unopenable.clear()
+        tiles["a"] = bytes
+        regions += region("b")
+
+        assertArrayEquals(bytes, lookup.tile("opentopomap", inside))
+        assertEquals(2, opens.count { it == "a" })
+    }
+
+    @Test
+    fun `a missing region file cannot be opened`() {
+        assertNull(openRegionStore("/nonexistent/region.mbtiles"))
     }
 
     @Test

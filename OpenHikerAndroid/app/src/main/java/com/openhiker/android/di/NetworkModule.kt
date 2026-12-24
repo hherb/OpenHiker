@@ -72,7 +72,8 @@ private const val USER_AGENT =
 
 /**
  * Maximum concurrent requests for tile downloads: [TILE_MAX_REQUESTS_PER_HOST] for each
- * of a tile server's three subdomains, the same ceiling the iOS downloader uses.
+ * of the three subdomains OpenTopoMap and CyclOSM have (OpenStreetMap has one host and
+ * so stays at 6), the same ceiling the iOS downloader uses.
  */
 private const val TILE_MAX_REQUESTS = 18
 
@@ -97,10 +98,10 @@ private const val TILE_CACHE_MAX_BYTES = 250L * 1024L * 1024L
  */
 private const val TILE_CACHE_MAX_AGE_DAYS = 30
 
-/** Connection timeout in seconds for general HTTP calls. */
+/** Connection timeout in seconds for general HTTP calls and tile downloads. */
 private const val CONNECT_TIMEOUT_SECONDS = 30L
 
-/** Read timeout in seconds for general HTTP calls. */
+/** Read timeout in seconds for general HTTP calls and tile downloads. */
 private const val READ_TIMEOUT_SECONDS = 60L
 
 /**
@@ -157,7 +158,8 @@ internal fun buildTileClient(
  *
  * @param response A response fresh from the network.
  * @param servers The tile servers whose responses are treated as tiles.
- * @return The response, with its `Cache-Control` header replaced if it is a tile.
+ * @return The response, with its `Cache-Control` header replaced and any `Pragma`
+ *   header removed if it is a tile.
  */
 private fun withTileCacheLifetime(response: Response, servers: List<TileServer>): Response {
     TileServer.parseTileUrl(response.request.url.toString(), servers) ?: return response
@@ -169,7 +171,11 @@ private fun withTileCacheLifetime(response: Response, servers: List<TileServer>)
     } else {
         CacheControl.Builder().noStore().build()
     }
-    return response.newBuilder().header("Cache-Control", cacheControl.toString()).build()
+    return response.newBuilder()
+        .header("Cache-Control", cacheControl.toString())
+        // OkHttp reads Pragma as it reads Cache-Control, so a "no-cache" there would win
+        .removeHeader("Pragma")
+        .build()
 }
 
 /**

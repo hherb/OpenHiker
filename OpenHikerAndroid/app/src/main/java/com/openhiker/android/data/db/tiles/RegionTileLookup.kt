@@ -77,6 +77,9 @@ fun openRegionStore(mbtilesPath: String): OpenRegion? {
  * current region list with the one seen last, so a newly downloaded region is used
  * and a deleted one is closed without anyone having to notify this class.
  *
+ * shortcut: a deleted region's file is closed at the next lookup, so its storage is
+ * freed only then (or when the app ends); close it from the delete if that matters.
+ *
  * @param regions Returns the current list of downloaded regions.
  * @param open Opens a region's tile file; returns null if it cannot be opened.
  */
@@ -87,15 +90,17 @@ class RegionTileLookup(
     /** The region list at the previous lookup. */
     private var seenRegions: List<RegionMetadata> = emptyList()
 
-    /** Opened regions by region id. A null value marks a region that failed to open. */
+    /** Opened regions by region id. A null value marks a region that failed to open or to read. */
     private val opened = HashMap<String, OpenRegion?>()
 
     /**
      * Returns a tile from a downloaded region, if one has it.
      *
      * Only regions of the given tile server whose zoom levels and extent cover the
-     * tile are read. A region that fails to open or to read is logged and skipped,
-     * so the caller falls through to its next source. An empty tile counts as missing.
+     * tile are read. A region that fails to open or to read is logged, closed and
+     * set aside until the region list changes, so the caller falls through to its
+     * next source and a damaged file is not read again for every tile. An empty tile
+     * counts as missing.
      *
      * @param serverId Id of the tile server the tile is wanted from.
      * @param tile The tile coordinate (slippy map convention).
@@ -120,7 +125,9 @@ class RegionTileLookup(
             val data = try {
                 store.read(tile)
             } catch (e: Exception) {
-                Log.w(TAG, "Reading a tile from region ${region.id} failed: ${e.message}")
+                Log.w(TAG, "Reading a tile from region ${region.id} failed, region set aside", e)
+                runCatching { store.close() }
+                opened[region.id] = null
                 null
             }
             if (data != null && data.isNotEmpty()) return data
@@ -129,8 +136,8 @@ class RegionTileLookup(
     }
 
     /**
-     * Closes the regions that are no longer listed and forgets failed opens, so a
-     * region that could not be opened is tried again after the list changes.
+     * Closes the regions that are no longer listed and forgets failed ones, so a
+     * region that could not be opened or read is tried again after the list changes.
      */
     private fun forgetRegionsNotIn(current: List<RegionMetadata>) {
         val currentIds = current.map { it.id }.toSet()

@@ -99,7 +99,8 @@ data class TileServer(
          *
          * The reverse of [buildTileUrl]. Any of a server's subdomains is accepted.
          * The URL must match a server's template exactly: a different scheme, a
-         * query string or a `@2x` suffix is not a match.
+         * query string or a `@2x` suffix is not a match. Nor is a tile that does not
+         * exist at its zoom level (see [TileCoordinate.isValid]).
          *
          * @param url The URL to examine.
          * @param servers The servers to match against. Defaults to [ALL].
@@ -115,7 +116,8 @@ data class TileServer(
                 val x = groups["x"]?.value?.toIntOrNull() ?: continue
                 val y = groups["y"]?.value?.toIntOrNull() ?: continue
                 val z = groups["z"]?.value?.toIntOrNull() ?: continue
-                return server to TileCoordinate(x = x, y = y, z = z)
+                val tile = TileCoordinate(x = x, y = y, z = z)
+                if (tile.isValid) return server to tile
             }
             return null
         }
@@ -123,10 +125,12 @@ data class TileServer(
         /**
          * Works out which tile server the tiles of an MBTiles file came from.
          *
-         * New downloads record the server id under `tile_server`. Older files do
-         * not, so the attribution text decides: the iOS app has always written it,
-         * the Android app never did. A file with neither is an old Android download
-         * and is taken to be OpenTopoMap, the default source.
+         * New Android downloads record the server id under `tile_server`. Other
+         * files do not, so the attribution text decides: the iOS app has always
+         * written it, the Android app never did. A file with neither is an old
+         * Android download and is taken to be OpenTopoMap, the default source. An
+         * attribution that names neither OpenTopoMap nor CyclOSM is taken to be
+         * OpenStreetMap Standard.
          *
          * @param tileServerId The file's `tile_server` metadata value, if any.
          * @param attribution The file's `attribution` metadata value, if any.
@@ -195,8 +199,9 @@ data class TileServer(
      *
      * @param generation A counter that becomes part of the source's name. MapLibre
      *   keeps the tiles of a source for as long as its name stays the same, including
-     *   tiles that failed to load, which it never requests again. Passing a new value
-     *   makes it discard them all and request every visible tile afresh.
+     *   tiles that failed to load, which it does not request again (seen with MapLibre
+     *   11.5.2). Passing a new value makes it discard them all and request every
+     *   visible tile afresh.
      * @return A complete MapLibre style document as a JSON string.
      */
     fun mapStyleJson(generation: Int = 0): String {

@@ -19,6 +19,7 @@
 package com.openhiker.android.data.db.routing
 
 import android.database.sqlite.SQLiteDatabase
+import android.util.Log
 import com.openhiker.core.formats.RoutingDbSchema
 import com.openhiker.core.routing.RoutingEdge
 import com.openhiker.core.routing.RoutingGraph
@@ -58,11 +59,12 @@ class RoutingStore(private val path: String) : RoutingGraph, Closeable {
             throw RoutingStoreError.FileNotFound(path)
         }
         try {
+            // Android's default handler deletes a database it finds damaged; only log it.
             db = SQLiteDatabase.openDatabase(
                 path,
                 null,
                 SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS
-            )
+            ) { Log.e(TAG, "Routing database is damaged: $path") }
         } catch (e: Exception) {
             throw RoutingStoreError.DatabaseError(e.message ?: "Failed to open routing database")
         }
@@ -222,6 +224,8 @@ class RoutingStore(private val path: String) : RoutingGraph, Closeable {
     }
 
     companion object {
+        private const val TAG = "RoutingStore"
+
         /**
          * Approximate search radius in degrees for nearest-node queries.
          *

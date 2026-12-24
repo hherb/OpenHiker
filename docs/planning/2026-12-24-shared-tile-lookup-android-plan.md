@@ -1,5 +1,7 @@
 # Shared Tile Lookup (Android) Implementation Plan
 
+> Carried out on 2026-12-24 with changes. The steps below are the plan as written, not a record: see `docs/TODO/Android/shared-tile-lookup.md` for what was built.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** On Android, a browse or download tile request is answered from a downloaded region or a shared disk cache before it goes to the network.

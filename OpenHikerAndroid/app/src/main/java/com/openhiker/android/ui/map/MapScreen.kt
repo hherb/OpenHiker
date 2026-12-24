@@ -186,9 +186,12 @@ fun MapScreen(
 
     // Reload the style under a new source name, and with it every tile, each time the
     // network comes back: MapLibre does not ask again for a tile that failed without one.
+    // An offline map does not use the network, so it is left alone.
     var tileReloads by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
-        onlineStates(context).networkReturns().collect { tileReloads++ }
+        onlineStates(context).networkReturns().collect {
+            if (viewModel.mapMode.value is MapMode.Online) tileReloads++
+        }
     }
 
     // Load style when map mode changes or the network comes back
@@ -197,6 +200,7 @@ fun MapScreen(
         locationComponentActive = false
         val styleJson = viewModel.getStyleJson(tileReloads)
         mapView.getMapAsync { map ->
+            val firstLoad = mapLibreMap == null
             mapLibreMap = map
 
             // Set initial camera position BEFORE loading style so it doesn't
@@ -209,7 +213,7 @@ fun MapScreen(
             map.setStyle(Style.Builder().fromJson(styleJson)) { style ->
                 // Enable location component if permission is already granted
                 if (locationGranted) {
-                    enableLocationComponent(map, style, context)
+                    enableLocationComponent(map, style, context, isHeadingUp)
                     locationComponentActive = true
                     // On first launch, center on user's GPS position
                     centerOnUserAtStartup(map, context, hasCenteredOnUser) {
@@ -221,8 +225,9 @@ fun MapScreen(
                 addBoundaryOverlays(style, viewModel.getRegionBoundariesGeoJson())
             }
 
-            // Listen for camera changes to persist position and capture visible bounds
-            map.addOnCameraIdleListener {
+            // Listen for camera changes to persist position and capture visible bounds.
+            // Once per map: the listener outlives a style reload.
+            if (firstLoad) map.addOnCameraIdleListener {
                 val target = map.cameraPosition.target
                 if (target != null) {
                     viewModel.saveCameraPosition(
@@ -251,7 +256,7 @@ fun MapScreen(
         if (locationGranted && !locationComponentActive) {
             mapLibreMap?.let { map ->
                 map.style?.let { style ->
-                    enableLocationComponent(map, style, context)
+                    enableLocationComponent(map, style, context, isHeadingUp)
                     locationComponentActive = true
                     // On first launch, center on user's GPS position
                     centerOnUserAtStartup(map, context, hasCenteredOnUser) {
@@ -394,8 +399,9 @@ fun MapScreen(
  * Enables the MapLibre location component for GPS position display.
  *
  * Activates the blue dot with compass heading arrow (COMPASS render mode).
- * Camera tracks the user position without auto-centering (NONE camera mode)
- * to avoid interrupting manual map browsing.
+ * In north-up mode the camera does not follow the user (NONE camera mode), to
+ * avoid interrupting manual map browsing. In heads-up mode it keeps following the
+ * compass, so a style reload does not switch heads-up off behind the user's back.
  *
  * This function is idempotent — calling it when the component is already
  * activated safely re-enables it without crashing.
@@ -403,12 +409,14 @@ fun MapScreen(
  * @param map The MapLibre map instance.
  * @param style The loaded map style.
  * @param context Android context for location permissions.
+ * @param headingUp Whether the user has heads-up mode switched on.
  */
 @SuppressLint("MissingPermission")
 private fun enableLocationComponent(
     map: MapLibreMap,
     style: Style,
-    context: android.content.Context
+    context: android.content.Context,
+    headingUp: Boolean
 ) {
     val locationComponent = map.locationComponent
 
@@ -420,7 +428,8 @@ private fun enableLocationComponent(
     }
 
     locationComponent.isLocationComponentEnabled = true
-    locationComponent.cameraMode = CameraMode.NONE
+    locationComponent.cameraMode =
+        if (headingUp) CameraMode.TRACKING_COMPASS else CameraMode.NONE
     locationComponent.renderMode = RenderMode.COMPASS
 }
 

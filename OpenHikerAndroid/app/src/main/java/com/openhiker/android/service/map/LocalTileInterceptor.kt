@@ -56,6 +56,7 @@ class LocalTileInterceptor(
     private val servers: List<TileServer> = TileServer.ALL
 ) : Interceptor {
 
+    /** Answers one request as the class description sets out. */
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
         val (server, tile) = TileServer.parseTileUrl(request.url.toString(), servers)
@@ -64,7 +65,7 @@ class LocalTileInterceptor(
         val local = try {
             localTile(server.id, tile)
         } catch (e: Exception) {
-            Log.w(TAG, "Local tile lookup failed, using the network: ${e.message}")
+            Log.w(TAG, "Local lookup of tile $tile (${server.id}) failed, using the network", e)
             null
         }
         if (local != null) return localResponse(request, local)
@@ -75,16 +76,17 @@ class LocalTileInterceptor(
         val response = try {
             chain.proceed(canonical)
         } catch (e: IOException) {
-            return cachedCopy(chain, canonical) ?: throw e
+            return cachedCopy(chain, canonical, "network failed: $e") ?: throw e
         }
-        // A request that asked for a cached copy only has had its answer already
+        // An only-if-cached request has already been answered by the cache (504 means
+        // not cached); asking the cache again would change nothing.
         if (response.isSuccessful || request.cacheControl.onlyIfCached) return response
 
         // OkHttp allows one open response per call, so the error response is closed
         // before the cache is asked; its body is kept in case there is no cached copy.
-        val errorBody = response.peekBody(Long.MAX_VALUE)
-        response.close()
-        return cachedCopy(chain, canonical) ?: response.newBuilder().body(errorBody).build()
+        val errorBody = response.use { it.peekBody(Long.MAX_VALUE) }
+        return cachedCopy(chain, canonical, "HTTP ${response.code}")
+            ?: response.newBuilder().body(errorBody).build()
     }
 
     /**
@@ -93,9 +95,10 @@ class LocalTileInterceptor(
      *
      * @param chain The interceptor chain of the failed request.
      * @param request The tile request that failed.
+     * @param reason Why the request failed, for the log.
      * @return The cached response, or null if the tile is not in the cache.
      */
-    private fun cachedCopy(chain: Interceptor.Chain, request: Request): Response? {
+    private fun cachedCopy(chain: Interceptor.Chain, request: Request, reason: String): Response? {
         val cached = chain.proceed(
             request.newBuilder().cacheControl(CacheControl.FORCE_CACHE).build()
         )
@@ -104,6 +107,7 @@ class LocalTileInterceptor(
             cached.close()
             return null
         }
+        Log.d(TAG, "Using the cached copy of ${request.url} ($reason)")
         return cached
     }
 

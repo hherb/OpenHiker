@@ -21,8 +21,13 @@ looked at while choosing the region.
 - MapLibre is given a client derived from the tile HTTP client (`HttpRequestUtil.setOkHttpClient` in
   `OpenHikerApp`), so browsing shares the lookup and the cache.
 - Cached tiles are kept 30 days whatever the server asks for, an expired tile is still used when the network
-  fails, and error responses are never cached.
-- The region download takes local tiles first, without the request rate limit.
+  fails or the server answers with an error, and error responses are never cached.
+- The region download takes local tiles first, without the request rate limit (`collectTiles` in
+  `TileDownloadService.kt`). A tile that fails every attempt is left out, logged and counted: the result
+  says how many tiles are missing, and a download that gets no tile at all fails and removes its files.
+- A region file that fails to read is closed and set aside until the region list changes, so a damaged file
+  is not read again for every tile. Android no longer deletes a region or routing database it finds
+  damaged (`TileStore` and `RoutingStore` open them with a handler that only logs).
 - The online maps reload their tiles when the network comes back (`onlineStates(...).networkReturns()` in
   `util/NetworkReturns.kt`). MapLibre 11.5.2 asks for a tile once and never again after a failure, and it
   keeps a source's tiles, failed ones included, until the source is a different one. The online style is
@@ -50,9 +55,19 @@ looked at while choosing the region.
 ## Left open
 
 - Not checked on a physical phone.
-- Not checked by hand: a download fed only by the browse cache (covered by `TileHttpClientTest`).
+- Not checked by hand: a download fed only by the browse cache. `TileHttpClientTest` covers the client's
+  only-if-cached answers and `CollectTilesTest` the download loop; nothing covers the two together.
 - A tile that fails while the network is up (server error, timeout) stays blank until the map is moved
   away and back, as before this work: that is how MapLibre 11.5.2 treats any failed tile.
-- The reload on network return puts the camera back to the last position the map came to rest at.
+- On the main map, the reload on network return puts the camera back to the last position the map came to
+  rest at (the region selector keeps its camera). An offline map is not reloaded.
 - The routing-graph step after the tiles took about 47 of the 74 seconds of a 44-tile download on the
   emulator. It is outside this work.
+- Deferred: #120 (tests that need Android SQLite or `ConnectivityManager`: the MBTiles on-disk contract and
+  `onlineStates`).
+- Deferred: #121 (on the map screen the download sheet closes when the download ends, so a failure or the
+  missing-tiles note is seen only when the sheet is opened again).
+- Deferred: #122 (the download retries 403 and 404 and ignores `Retry-After`).
+- Deferred: #123 (saving a region can overwrite the region list if it was not loaded; loading it at app start
+  would also close the gap in which the first tile requests skip the regions).
+- Deferred: #124 (whether MapLibre's ambient cache keeps region-supplied tiles without expiry).

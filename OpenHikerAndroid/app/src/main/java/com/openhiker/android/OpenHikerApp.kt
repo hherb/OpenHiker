@@ -85,7 +85,7 @@ class OpenHikerApp : Application(), Configuration.Provider {
      *
      * The HTTP client is set right after [MapLibre.getInstance] (MapLibre's HTTP
      * layer fails to load before that) and before the first map is created, so that
-     * every tile request goes through the shared tile lookup.
+     * every tile request MapLibre sends goes through the shared tile lookup.
      *
      * Sets the offline tile cache size to [MAP_CACHE_SIZE_BYTES] (50 MB)
      * which is sufficient for caching recently viewed tiles during online

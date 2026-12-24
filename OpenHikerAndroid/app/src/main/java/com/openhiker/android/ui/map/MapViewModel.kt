@@ -147,10 +147,10 @@ class MapViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     init {
-        viewModelScope.launch {
-            restoreCameraPosition()
-            regionRepository.loadAll()
-        }
+        viewModelScope.launch { restoreCameraPosition() }
+        // Not behind the camera read: the tile lookup needs the region list before
+        // the map asks for its first tiles.
+        viewModelScope.launch { regionRepository.loadAll() }
         observeDefaultTileServer()
     }
 

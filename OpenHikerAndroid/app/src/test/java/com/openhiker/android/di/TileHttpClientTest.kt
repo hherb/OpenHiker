@@ -21,22 +21,31 @@ package com.openhiker.android.di
 import com.openhiker.core.geo.TileCoordinate
 import com.openhiker.core.model.TileServer
 import okhttp3.CacheControl
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.net.InetAddress
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
+/**
+ * Tests the tile HTTP client as a whole, with OkHttp's real disk cache and a local
+ * web server: what is cached and for how long, what an only-if-cached request gets,
+ * and what the browse client shares with the download client.
+ */
 class TileHttpClientTest {
 
     @get:Rule
@@ -49,6 +58,13 @@ class TileHttpClientTest {
     private lateinit var client: OkHttpClient
     private lateinit var tileUrl: String
 
+    /** Resolves every host name to this machine, so made-up subdomains reach [server]. */
+    private val loopbackDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> =
+            listOf(InetAddress.getLoopbackAddress())
+    }
+
+    /** Builds the client for a tile server that is the local web server. */
     @Before
     fun setUp() {
         val testServer = TileServer(
@@ -74,6 +90,7 @@ class TileHttpClientTest {
         .setHeader("Cache-Control", "max-age=60")
         .setHeader("Date", httpDate(ageDays))
 
+    /** The time [ageDays] ago, as an HTTP `Date` header value. */
     private fun httpDate(ageDays: Long): String =
         SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US)
             .apply { timeZone = TimeZone.getTimeZone("GMT") }
@@ -89,19 +106,67 @@ class TileHttpClientTest {
     @Test
     fun `a fresh tile is served from the cache`() {
         server.enqueue(tile("first"))
+        server.enqueue(tile("second"))
 
         assertEquals(200 to "first", get())
+        assertEquals(200 to "first", get())
+        assertEquals(1, server.requestCount)
+        assertTrue(server.takeRequest().getHeader("User-Agent")!!.startsWith("OpenHiker-Android"))
+    }
+
+    @Test
+    fun `the server's short lifetime is extended to 30 days`() {
+        server.enqueue(tile("first", ageDays = 29))
+        server.enqueue(tile("second"))
+
+        get()
+
         assertEquals(200 to "first", get())
         assertEquals(1, server.requestCount)
     }
 
     @Test
-    fun `the server's short lifetime is extended to 30 days`() {
-        server.enqueue(tile("first", ageDays = 2))
+    fun `a tile is cached even if the server forbids it`() {
+        server.enqueue(
+            tile("first")
+                .setHeader("Cache-Control", "no-store")
+                .setHeader("Pragma", "no-cache")
+        )
+        server.enqueue(tile("second"))
 
         get()
 
         assertEquals(200 to "first", get())
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `a tile asked for on any subdomain is cached once`() {
+        val port = server.port
+        val subdomainServer = TileServer(
+            id = "s",
+            displayName = "Subdomains",
+            urlTemplate = "http://{s}.tiles.test:$port/{z}/{x}/{y}.png",
+            subdomains = listOf("a", "b", "c"),
+            attribution = ""
+        )
+        val subdomainClient = buildTileClient(
+            cacheDir = cacheDir.newFolder(),
+            maxRequests = 18,
+            maxRequestsPerHost = 6,
+            localTile = { _, _ -> null },
+            servers = listOf(subdomainServer)
+        ).newBuilder().dns(loopbackDns).build()
+        server.enqueue(tile("first"))
+        server.enqueue(tile("second"))
+
+        val bodies = listOf("a", "b").map { subdomain ->
+            val url = "http://$subdomain.tiles.test:$port/15/17421/11489.png"
+            subdomainClient.newCall(Request.Builder().url(url).build()).execute()
+                .use { it.body!!.string() }
+        }
+
+        assertEquals(listOf("first", "first"), bodies)
         assertEquals(1, server.requestCount)
     }
 
@@ -124,6 +189,7 @@ class TileHttpClientTest {
                 .setHeader("Cache-Control", "max-age=60")
                 .setHeader("Date", httpDate(ageDays = 2))
         )
+        server.enqueue(tile("third"))
 
         get()
         get()
@@ -158,6 +224,9 @@ class TileHttpClientTest {
 
         assertEquals(client.cache, browse.cache)
         assertEquals(client.interceptors, browse.interceptors)
+        assertEquals(client.networkInterceptors, browse.networkInterceptors)
+        assertNotSame(client.dispatcher, browse.dispatcher)
+        assertEquals(6, client.dispatcher.maxRequestsPerHost)
         assertEquals(20, browse.dispatcher.maxRequestsPerHost)
         assertEquals(10_000, browse.connectTimeoutMillis)
         assertEquals(10_000, browse.readTimeoutMillis)

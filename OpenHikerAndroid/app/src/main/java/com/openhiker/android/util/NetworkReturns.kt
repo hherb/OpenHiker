@@ -22,16 +22,21 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.util.Log
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flow
 
+private const val TAG = "NetworkReturns"
+
 /**
  * Reports whether the device has a network that reaches the internet.
  *
  * The flow starts with the current state and then gives a new value each time
- * Android reports a change. It never completes; stop collecting to stop listening.
+ * Android reports a change. It does not complete; stop collecting to stop listening.
+ * The one exception is a device without a connectivity service: there the flow
+ * completes at once without a value, after logging it.
  *
  * @param context Any context; used to reach the system's connectivity service.
  * @return A flow of `true` (online) and `false` (offline). Values may repeat.
@@ -39,6 +44,7 @@ import kotlinx.coroutines.flow.flow
 fun onlineStates(context: Context): Flow<Boolean> = callbackFlow {
     val manager = context.getSystemService(ConnectivityManager::class.java)
     if (manager == null) {
+        Log.w(TAG, "No connectivity service: network changes will not be reported")
         close()
         return@callbackFlow
     }

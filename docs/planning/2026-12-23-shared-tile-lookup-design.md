@@ -2,7 +2,9 @@
 
 Status: approved by the owner on 2026-12-24. Written 2026-12-23.
 
-Builds on the parallel Android tile download (`mapConcurrently`, 18 request slots) on branch `perf/android-parallel-tile-download`, which lands first.
+Builds on the parallel Android tile download (`mapConcurrently`, 18 request slots) on branch `perf/android-parallel-tile-download`, which is the first commit of the same pull request.
+
+The Android part was built on 2026-12-24 with changes; `docs/TODO/Android/shared-tile-lookup.md` says what was built, including two things this design does not cover: the reload when the network returns and the online style generated in code (`TileServer.mapStyleJson`).
 
 ## Why
 
@@ -33,7 +35,7 @@ The owner asked for two things: online browsing reuses already downloaded tiles 
 - Disk use that grows without limit.
 - A failed or missing local read turning into a blank tile when the network could have supplied it.
 
-## What exists today
+## What existed before this work (2026-12-23)
 
 | | Android | iOS and macOS |
 |---|---|---|
@@ -79,17 +81,17 @@ Author's call: assuming `opentopomap` for old Android regions. It is the default
 
 ### Android
 
-- **MapLibre uses a client derived from the app's tile HTTP client.** `HttpRequestUtil.setOkHttpClient(client)` in `OpenHikerApp.initMapLibre` (the method exists in the bundled MapLibre 11.5.2). The browse client is built with `newBuilder()` from the tile client, so both share the cache, the interceptors and the connection pool, but it gets its own dispatcher with MapLibre's default limit of 20 requests per host (author's call). Handing MapLibre the download client itself would cut browsing to 6 requests per host and make it queue behind a running download.
-- **Browsing with the network off.** MapLibre may hold its requests while Android reports no connectivity, in which case the interceptor never runs and region tiles do not appear. The builder must check this; if so, call `MapLibre.setConnected(true)` so requests always reach the interceptor.
+- **MapLibre uses a client derived from the app's tile HTTP client.** `HttpRequestUtil.setOkHttpClient(client)` in `OpenHikerApp.initMapLibre` (the method exists in the bundled MapLibre 11.5.2). The browse client is built with `newBuilder()` from the tile client, so both share the cache, the interceptors and the connection pool, but it gets its own dispatcher with MapLibre's default limit of 20 requests per host (author's call), and MapLibre's 10 s connect and read timeouts instead of the download's 30 s and 60 s. Handing MapLibre the download client itself would cut browsing to 6 requests per host and make it queue behind a running download.
+- **Browsing with the network off.** MapLibre holds its requests while Android reports no connectivity, in which case the interceptor never runs and region tiles do not appear. `OpenHikerApp.initMapLibre` therefore calls `MapLibre.setConnected(true)`, so requests always reach the interceptor.
 - **Disk cache.** An OkHttp `Cache` in the app cache directory on the tile client, capped at 250 MB (author's call).
 - **Local tile interceptor** (application interceptor on the tile client):
   1. Parse the request URL into `(server, z, x, y)` by matching the templates in `TileServer.ALL`. Requests that match none pass through untouched.
   2. Run step 1 of the lookup. On a hit, answer with a synthetic `200` carrying the PNG bytes.
   3. Otherwise rewrite the host to the subdomain `TileServer.buildTileUrl` picks for that tile, then proceed. MapLibre chooses subdomains its own way; without this rewrite the same tile would be cached under different URLs for browse and download and never be shared.
-- **Cache lifetime.** A network interceptor sets `Cache-Control: max-age` to 30 days on tile responses (author's call). The servers ask for 1 to 7 days; trail maps change slowly, and a longer life means fewer requests to volunteer-run servers. When a tile has expired and the network request fails, the expired tile is used (retry the request with `CacheControl.FORCE_CACHE`).
+- **Cache lifetime.** A network interceptor sets `Cache-Control: max-age` to 30 days on tile responses that deliver or confirm a tile (200 and 304), and `no-store` on every other answer to a tile request (author's call). The servers ask for 1 to 7 days; trail maps change slowly, and a longer life means fewer requests to volunteer-run servers. When a tile has expired and the network request fails or the server answers with an error, the expired tile is used (retry the request with `CacheControl.FORCE_CACHE`).
 - **Region tile lookup.** A singleton that keeps read-only `TileStore`s open for the current regions, follows `RegionRepository.regions` so new regions join and stores of regions no longer listed are closed, and reads each store's source as described above. The interceptor receives it as a plain function `(serverId, tile) -> ByteArray?` so the interceptor can be unit tested without SQLite.
 - **`WritableTileStore.create`** takes the tile server id and writes `tile_server`.
-- **Download rate limit (goal 4).** `TileDownloadService` already goes through the tile client, so it gains region and cache reuse for free. But `mapConcurrently` spaces every start 50 ms apart, which would hold a fully cached region to 20 tiles per second. The download must first try each tile locally without the limit and only send the misses through the rate-limited path. Suggested: a first pass with `CacheControl.FORCE_CACHE` requests, which OkHttp answers with `504` when the tile is not available locally.
+- **Download rate limit (goal 4).** `TileDownloadService` already goes through the tile client, so it gains region and cache reuse for free. But `mapConcurrently` spaces every start 50 ms apart, which would hold a fully cached region to 20 tiles per second. The download must first try each tile locally without the limit and only send the misses through the rate-limited path. Built as a first pass with only-if-cached requests (`CacheControl.Builder().onlyIfCached()`), which OkHttp answers with `504` when the tile is not available locally or is older than 30 days. `FORCE_CACHE` would accept such an old tile.
 - Parsing a tile URL back into server and coordinates is a pure function in the `core` module next to `buildTileUrl`.
 
 ### iOS and macOS
@@ -97,7 +99,7 @@ Author's call: assuming `opentopomap` for old Android regions. It is the default
 - **Disk cache.** The path scheme and read/write code now inside `TileDownloader.downloadTile` move into a small shared type, so the overlay and the downloader use the same files. The directory stays `Caches/TileCache/`.
 - **Local tile source.** One type that performs steps 1 and 2 of the lookup for one tile server: it holds open `TileStore`s for the regions of that source from `RegionStorage`, and the disk cache. It also offers the "store this tile in the cache" half of step 3.
 - **Caching overlay.** One `MKTileOverlay` subclass, compiled into the iOS and macOS targets, whose `loadTile(at:result:)` runs the full lookup off the main thread. It replaces every `MKTileOverlay(urlTemplate:)` listed in the table above. Its network requests carry the OpenHiker `User-Agent` (the plain overlay sends none of ours today, which the OSM tile policy asks for) and follow golden rule 7 on retries.
-- **Map style to source.** The overlay is built from a tile server instead of a URL template string. iOS `MapViewStyle.defaultDownloadServer` already maps the browse styles to tile servers; macOS has its own `MacMapViewStyle` and needs the same mapping.
+- **Map style to source.** The overlay is built from a tile server instead of a URL template string. iOS `MapViewStyle.defaultDownloadServer` already maps the browse styles to tile servers; macOS `MacMapViewStyle.defaultDownloadServer` does the same.
 - **`TileDownloader`** uses the local tile source in place of its inline cache check, so a download also reuses overlapping regions. Local hits keep skipping the throttle, as cache hits do now. It writes `tile_server` into the metadata it already builds.
 - **Region changes.** When `RegionStorage.regions` changes, the overlay's region list must follow: a new region becomes usable for browsing without restarting the app, and the store of a deleted region is closed. Both platforms delete the file before or as they publish the new list; that is safe, because an open SQLite file that is unlinked stays readable until closed.
 - **Cache lifetime.** 30 days, as on Android. A cached file older than that counts as a miss, so the tile is fetched again and the file replaced; if the fetch fails, the old file is used.
@@ -142,4 +144,4 @@ Each step can be its own pull request.
 
 - Old Android regions from CyclOSM will be treated as OpenTopoMap (see above).
 - MapLibre's ambient cache still sits in front of the app's client, so a tile it holds never reaches the interceptor. That is harmless: the tile is already local. Not checked: whether MapLibre also stores the interceptor's synthetic responses in that cache, which would spend some of its 50 MB on tiles the device already has.
-- A tile cached while browsing can be up to 30 days old when a download bakes it into a region.
+- A tile cached while browsing can be up to 30 days old when a download bakes it into a region. If the server fails during the download, the client's expired copy is used, so such a tile can be older still.

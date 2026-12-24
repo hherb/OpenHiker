@@ -31,6 +31,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 
+/**
+ * Tests [LocalTileInterceptor] on its own: a second interceptor stands in for the
+ * HTTP cache and the network, so the tests see exactly what it sends on.
+ */
 class LocalTileInterceptorTest {
 
     private val tile = TileCoordinate(x = 17421, y = 11489, z = 15)
@@ -57,6 +61,7 @@ class LocalTileInterceptorTest {
         }
         .build()
 
+    /** Builds the stand-in network's answer to [request]. */
     private fun respond(request: Request, body: String, code: Int = 200): Response =
         Response.Builder()
             .request(request)
@@ -66,6 +71,7 @@ class LocalTileInterceptorTest {
             .body(body.toResponseBody())
             .build()
 
+    /** Sends a plain GET for [url] through the interceptor. */
     private fun get(url: String): Response =
         client.newCall(Request.Builder().url(url).build()).execute()
 

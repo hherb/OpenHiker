@@ -16,3 +16,6 @@ cache, and browsing never fills it.
   disk cache, then the network, and replaces every plain URL overlay.
 - `TileDownloader` uses the same lookup and writes `tile_server` into the MBTiles metadata.
 - A 30-day cache lifetime and a 250 MB cap on `Caches/TileCache/`.
+- From the Android review (PR #119): a region file that fails to read is set aside until the region list
+  changes instead of being read again for every tile; a tile the download cannot get is logged and counted,
+  and the user is told how many are missing.

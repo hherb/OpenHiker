@@ -35,6 +35,7 @@ import com.openhiker.core.model.TileServer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -49,11 +50,82 @@ import okhttp3.Request
 import okhttp3.Response
 import java.io.File
 import java.io.IOException
-import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/**
+ * How many tiles [collectTiles] stored and how many it had to leave out.
+ *
+ * @property stored Tiles handed on to be written to the region.
+ * @property failed Tiles the device did not have and the server did not deliver.
+ */
+internal data class TileCollection(val stored: Int, val failed: Int)
+
+/**
+ * Gathers a region's tiles in two passes and hands them on in batches.
+ *
+ * Pass 1 takes the tiles the device already has ([localTile]). No request leaves the
+ * device, so there is no rate limit. Pass 2 fetches the rest with [fetchTile], several
+ * at a time and rate limited (see [mapConcurrently]). A tile that neither pass delivers
+ * is left out of the region and counted.
+ *
+ * @param tiles Every tile of the region.
+ * @param localTile Returns a tile without using the network, or null if the device
+ *   does not have it.
+ * @param fetchTile Fetches a tile from the server, or returns null if it cannot be had.
+ * @param maxInFlight Maximum number of [fetchTile] calls running at the same time.
+ * @param startIntervalMs Minimum time in milliseconds between two [fetchTile] starts.
+ * @param batchSize Number of tiles handed to [writeBatch] at a time; the last batch
+ *   may be smaller.
+ * @param writeBatch Stores one batch. The list is reused once the call returns, so it
+ *   must not be kept. Only ever called from the collecting coroutine.
+ * @param onTileStored Called for each tile taken, with the tile and the number of
+ *   tiles taken so far.
+ * @return The number of tiles stored and the number left out.
+ */
+internal suspend fun collectTiles(
+    tiles: List<TileCoordinate>,
+    localTile: suspend (TileCoordinate) -> ByteArray?,
+    fetchTile: suspend (TileCoordinate) -> ByteArray?,
+    maxInFlight: Int,
+    startIntervalMs: Long,
+    batchSize: Int,
+    writeBatch: (List<Pair<TileCoordinate, ByteArray>>) -> Unit,
+    onTileStored: (tile: TileCoordinate, stored: Int) -> Unit
+): TileCollection {
+    var stored = 0
+    val pending = ArrayList<Pair<TileCoordinate, ByteArray>>(batchSize)
+
+    fun add(tile: TileCoordinate, data: ByteArray) {
+        pending += tile to data
+        if (pending.size >= batchSize) {
+            writeBatch(pending)
+            pending.clear()
+        }
+        stored++
+        onTileStored(tile, stored)
+    }
+
+    // Pass 1: tiles the device already has (another downloaded region, or the cache
+    // that browsing fills).
+    val missing = tiles.filter { tile ->
+        currentCoroutineContext().ensureActive()
+        val data = localTile(tile)
+        if (data != null) add(tile, data)
+        data == null
+    }
+
+    // Pass 2: the rest, fetched from the server in parallel and rate limited.
+    var failed = 0
+    mapConcurrently(missing, maxInFlight, startIntervalMs, fetchTile)
+        .collect { (tile, data) -> if (data != null) add(tile, data) else failed++ }
+
+    // The tiles left over from the final, partial batch
+    if (pending.isNotEmpty()) writeBatch(pending)
+    return TileCollection(stored, failed)
+}
 
 /**
  * Service for downloading map tiles from a tile server into an MBTiles database.
@@ -68,10 +140,13 @@ import javax.inject.Singleton
  *   request and without the rate limit; only the rest goes to the server
  * - Concurrency: as many requests in flight as the tile HTTP client allows
  *   (see [mapConcurrently]), because tile servers take about a second per tile
- * - Rate limiting: a new request starts at most every 50ms to respect OSM policy
+ * - Rate limiting: a new tile is handed to the HTTP client at most every 50ms to
+ *   respect OSM policy; retries are spaced by their backoff instead
  * - Batch processing: Writes to the database every [TILES_PER_BATCH] tiles, each
  *   batch in one transaction that never spans a suspension
- * - Retry: [MAX_RETRY_ATTEMPTS] attempts with exponential backoff (2s, 4s, 8s, 16s)
+ * - Retry: [MAX_RETRY_ATTEMPTS] attempts, waiting 2s, 4s and 8s between them
+ * - Missing tiles: a tile that fails every attempt is left out, logged and counted;
+ *   a download that gets no tile at all fails
  * - Subdomain distribution: Deterministic hash for HTTP cache coherence
  */
 @Singleton
@@ -137,52 +212,35 @@ class TileDownloadService @Inject constructor(
                 status = DownloadStatus.DOWNLOADING
             )
 
-            var downloadedCount = 0
-            val pendingTiles = ArrayList<Pair<TileCoordinate, ByteArray>>(TILES_PER_BATCH)
-
-            // Queues a tile for the next batch write and reports progress. Only ever
-            // called from this coroutine, so the store has a single writer.
-            fun addTile(tile: TileCoordinate, tileData: ByteArray) {
-                pendingTiles += tile to tileData
-                if (pendingTiles.size >= TILES_PER_BATCH) {
-                    store.insertTiles(pendingTiles)
-                    pendingTiles.clear()
-                }
-
-                downloadedCount++
-                _progress.value = RegionDownloadProgress(
-                    regionId = regionId,
-                    totalTiles = totalTiles,
-                    downloadedTiles = downloadedCount,
-                    currentZoom = tile.z,
-                    status = DownloadStatus.DOWNLOADING
-                )
-            }
-
-            // Pass 1: tiles the device already has (another downloaded region, or the
-            // cache that browsing fills). No request leaves the device, so no rate limit.
-            val missingTiles = allTiles.filter { tile ->
-                ensureActive()
-                val tileData = localTile(tile, tileServer)
-                if (tileData != null) addTile(tile, tileData)
-                tileData == null
-            }
-
-            // Pass 2: the rest, fetched from the server in parallel and rate limited.
-            mapConcurrently(
-                items = missingTiles,
+            // Batches are written and progress is reported from this coroutine only, so
+            // the store has a single writer.
+            val (downloadedCount, failedCount) = collectTiles(
+                tiles = allTiles,
+                localTile = { tile -> localTile(tile, tileServer) },
+                fetchTile = { tile -> downloadTileWithRetry(tile, tileServer) },
                 maxInFlight = httpClient.dispatcher.maxRequests,
-                startIntervalMs = RATE_LIMIT_DELAY_MS
-            ) { tile -> downloadTileWithRetry(tile, tileServer) }
-                .collect { (tile, tileData) ->
-                    // A tile that failed every retry is left out of the region
-                    if (tileData != null) addTile(tile, tileData)
+                startIntervalMs = RATE_LIMIT_DELAY_MS,
+                batchSize = TILES_PER_BATCH,
+                writeBatch = store::insertTiles,
+                onTileStored = { tile, stored ->
+                    _progress.value = RegionDownloadProgress(
+                        regionId = regionId,
+                        totalTiles = totalTiles,
+                        downloadedTiles = stored,
+                        currentZoom = tile.z,
+                        status = DownloadStatus.DOWNLOADING
+                    )
                 }
-
-            // Store the tiles left over from the final, partial batch
-            store.insertTiles(pendingTiles)
+            )
 
             store.close()
+
+            if (failedCount > 0) {
+                Log.w(TAG, "Region $regionId: $failedCount of $totalTiles tiles could not be downloaded")
+            }
+            if (downloadedCount == 0) {
+                throw IOException("None of the $totalTiles map tiles could be downloaded")
+            }
 
             // Build routing graph (OSM trail data + elevation + routing database)
             val routingDataBuilt = buildRoutingGraph(
@@ -221,7 +279,11 @@ class TileDownloadService @Inject constructor(
             _progress.value = null
             throw e
         } catch (e: Exception) {
-            store.close()
+            Log.e(TAG, "Region download $regionId failed", e)
+            // Remove the partial files, as on cancellation: nothing lists them
+            runCatching { store.close() }
+            File(mbtilesPath).delete()
+            File(regionRepository.routingDbPath(regionId)).delete()
 
             _progress.value = RegionDownloadProgress(
                 regionId = regionId,
@@ -242,7 +304,8 @@ class TileDownloadService @Inject constructor(
      * The tile HTTP client answers an only-if-cached request from a downloaded
      * region of the same tile server or from its disk cache, and with 504 when it
      * has neither. A cached tile past its lifetime counts as missing, so the region
-     * gets a fresh copy from the server instead.
+     * gets a fresh copy from the server instead (unless the server then fails: see
+     * [downloadTileWithRetry]).
      *
      * @param tile The tile coordinate wanted.
      * @param server The tile server configuration.
@@ -271,18 +334,24 @@ class TileDownloadService @Inject constructor(
      * so the coroutine doesn't block an IO dispatcher thread while waiting for the
      * network response. The OkHttp call is cancelled if the coroutine is cancelled.
      *
-     * Attempts the download up to [MAX_RETRY_ATTEMPTS] times with
-     * increasing delays (2s, 4s, 8s, 16s) between retries.
+     * Attempts the download up to [MAX_RETRY_ATTEMPTS] times, waiting 2s, 4s and 8s
+     * between the attempts. An empty answer counts as a failure. When the attempts
+     * run out, the last failure is logged.
+     *
+     * If the server fails but the tile HTTP client still has an expired copy of the
+     * tile, the client answers with that copy and it is stored: an old tile is better
+     * in an offline region than a hole.
      *
      * @param tile The tile coordinate to download.
      * @param server The tile server configuration.
-     * @return The tile image data, or null if all retries failed.
+     * @return The tile image data, or null if all attempts failed.
      */
     private suspend fun downloadTileWithRetry(
         tile: TileCoordinate,
         server: TileServer
     ): ByteArray? {
         val url = server.buildTileUrl(tile.x, tile.y, tile.z)
+        var lastFailure = ""
 
         repeat(MAX_RETRY_ATTEMPTS) { attempt ->
             try {
@@ -290,14 +359,17 @@ class TileDownloadService @Inject constructor(
                     .url(url)
                     .build()
 
-                val response = executeAsync(httpClient.newCall(request))
-                response.use {
-                    if (it.isSuccessful) {
-                        return it.body?.bytes()
+                executeAsync(httpClient.newCall(request)).use { response ->
+                    if (response.isSuccessful) {
+                        val data = response.body?.bytes()
+                        if (data != null && data.isNotEmpty()) return data
+                        lastFailure = "empty tile"
+                    } else {
+                        lastFailure = "HTTP ${response.code}"
                     }
                 }
-            } catch (_: IOException) {
-                // Will retry
+            } catch (e: IOException) {
+                lastFailure = e.toString()
             }
 
             if (attempt < MAX_RETRY_ATTEMPTS - 1) {
@@ -305,6 +377,7 @@ class TileDownloadService @Inject constructor(
                 delay(backoffMs)
             }
         }
+        Log.w(TAG, "Tile $tile could not be downloaded: $lastFailure")
         return null
     }
 
@@ -372,14 +445,14 @@ class TileDownloadService @Inject constructor(
     /**
      * Executes an OkHttp [Call] asynchronously, suspending the coroutine
      * instead of blocking a thread. Cancels the HTTP call if the coroutine
-     * is cancelled.
+     * is cancelled, and closes a response that arrives just as it is.
      */
     private suspend fun executeAsync(call: Call): Response =
         suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onResponse(call: Call, response: Response) {
-                    continuation.resume(response)
+                    continuation.resume(response) { _, late, _ -> late.close() }
                 }
                 override fun onFailure(call: Call, e: IOException) {
                     continuation.resumeWithException(e)
@@ -393,7 +466,10 @@ class TileDownloadService @Inject constructor(
         /** Asks the tile HTTP client for a tile only if the device already has it. */
         private val ONLY_IF_CACHED = CacheControl.Builder().onlyIfCached().build()
 
-        /** Minimum time between two tile request starts in milliseconds (OSM policy compliance). */
+        /**
+         * Minimum time between handing two tiles to the HTTP client, in milliseconds
+         * (OSM policy compliance). Retries are spaced by their backoff instead.
+         */
         private const val RATE_LIMIT_DELAY_MS = 50L
 
         /** Number of tiles held in memory before they are written in one database transaction. */
