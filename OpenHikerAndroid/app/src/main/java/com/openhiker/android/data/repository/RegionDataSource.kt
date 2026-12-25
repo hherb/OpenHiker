@@ -24,9 +24,8 @@ import kotlinx.coroutines.flow.StateFlow
 /**
  * Abstraction for region metadata operations.
  *
- * Provides the public API surface for [RegionRepository], enabling
- * unit testing of ViewModels without requiring an Android Context.
- * Production code uses [RegionRepository]; tests use a fake implementation.
+ * The part of [RegionRepository] that ViewModels use, so their tests can run
+ * against an in-memory fake. Production code uses [RegionRepository].
  */
 interface RegionDataSource {
 
@@ -39,7 +38,10 @@ interface RegionDataSource {
     /** File path for a region's routing database. */
     fun routingDbPath(regionId: String): String
 
-    /** Why the stored region list could not be read, or null if the last read worked. */
+    /**
+     * Why the stored region list could not be read. Null if it has not been read yet or
+     * the last read worked.
+     */
     val loadError: StateFlow<String?>
 
     /**

@@ -397,6 +397,14 @@ class RegionListViewModelTest {
         assertEquals(3_000_000L, viewModel.totalStorageBytesFlow.value)
     }
 
+    @Test
+    fun `the region list is loaded when the view model is created`() = runTest(testDispatcher) {
+        viewModel = createViewModel()
+        advanceUntilIdle()
+
+        assertEquals(1, fakeDataSource.loadAllCalls)
+    }
+
     // ── Errors ─────────────────────────────────────────────────
 
     @Test
@@ -434,14 +442,29 @@ class RegionListViewModelTest {
         viewModel = createViewModel()
         advanceUntilIdle()
 
+        viewModel.showDeleteDialog(regionA)
         viewModel.deleteRegion("region-a")
         advanceUntilIdle()
         assertEquals("Cannot delete the region: disk full", viewModel.errorMessage.value)
+        assertNull(viewModel.deleteDialogRegion.value)
         assertEquals(listOf(regionA), fakeDataSource.regions.value)
 
         fakeDataSource.failure = null
         viewModel.deleteRegion("region-a")
         advanceUntilIdle()
         assertNull(viewModel.errorMessage.value)
+    }
+
+    @Test
+    fun `a failed rename is shown ahead of an unreadable list`() = runTest(testDispatcher) {
+        fakeDataSource.loadError.value = "Cannot read the list of downloaded regions: bad JSON"
+        fakeDataSource.failure = IOException("disk full")
+        viewModel = createViewModel()
+        advanceUntilIdle()
+
+        viewModel.renameRegion("region-a", "New Name")
+        advanceUntilIdle()
+
+        assertEquals("Cannot rename the region: disk full", viewModel.errorMessage.value)
     }
 }

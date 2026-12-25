@@ -1,6 +1,6 @@
 # Shared Tile Lookup — Android
 
-Status: done, merged in PR #119 (2026-12-24). Design:
+Status: done 2026-12-24, merged in PR #119 (2026-12-25). Design:
 `docs/planning/2026-12-23-shared-tile-lookup-design.md`. Plan:
 `docs/planning/2026-12-24-shared-tile-lookup-android-plan.md`. Apple counterparts, not started:
 `docs/TODO/iOS/shared-tile-lookup.md` and `docs/TODO/macOS/shared-tile-lookup.md`.

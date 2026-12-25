@@ -30,6 +30,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -45,9 +46,10 @@ import javax.inject.Singleton
  * [com.openhiker.android.data.db.tiles.TileStore] and
  * [com.openhiker.android.data.db.tiles.WritableTileStore].
  *
- * The list on disk is read on first use, whichever method comes first, and a list
- * that cannot be read is never written over: [save], [rename] and [delete] then throw
- * and leave the file as it is (#123).
+ * The list on disk is read by the first call to [loadAll], [regionsForTileLookup],
+ * [save], [rename] or [delete]; reading [regions] alone does not load it. A list that
+ * cannot be read is never written over: [save], [rename] and [delete] then throw and
+ * leave the file as it is (#123).
  *
  * @param filesDir The app's internal files directory.
  */
@@ -71,12 +73,18 @@ class RegionRepository internal constructor(
 
     private val _regions = MutableStateFlow<List<RegionMetadata>>(emptyList())
 
-    /** Observable list of all downloaded region metadata; empty until the first read. */
+    /**
+     * Observable list of all downloaded region metadata. Empty until the first read, and
+     * while the list cannot be read (see [loadError]).
+     */
     override val regions: StateFlow<List<RegionMetadata>> = _regions.asStateFlow()
 
     private val _loadError = MutableStateFlow<String?>(null)
 
-    /** Why the region list on disk could not be read, or null if the last read worked. */
+    /**
+     * Why the region list on disk could not be read. Null if it has not been read yet or
+     * the last read worked.
+     */
     override val loadError: StateFlow<String?> = _loadError.asStateFlow()
 
     /** Guards [loaded], the metadata file and every change to [_regions]. */
@@ -143,8 +151,9 @@ class RegionRepository internal constructor(
      * @throws IOException If the stored list cannot be read or the new one cannot be
      *   written. The file and the in-memory list are then left unchanged.
      */
-    override suspend fun save(metadata: RegionMetadata) =
+    override suspend fun save(metadata: RegionMetadata) = withContext(Dispatchers.IO) {
         update { list -> list.filterNot { it.id == metadata.id } + metadata }
+    }
 
     /**
      * Updates the name of an existing region.
@@ -153,12 +162,15 @@ class RegionRepository internal constructor(
      * @param newName The new display name.
      * @throws IOException As for [save].
      */
-    override suspend fun rename(regionId: String, newName: String) = update { list ->
-        list.map { region ->
-            if (region.id == regionId) region.copy(name = newName)
-            else region
+    override suspend fun rename(regionId: String, newName: String) =
+        withContext(Dispatchers.IO) {
+            update { list ->
+                list.map { region ->
+                    if (region.id == regionId) region.copy(name = newName)
+                    else region
+                }
+            }
         }
-    }
 
     /**
      * Deletes a region: removes metadata, MBTiles file, and routing database.
@@ -169,7 +181,8 @@ class RegionRepository internal constructor(
     override suspend fun delete(regionId: String) = withContext(Dispatchers.IO) {
         update { list -> list.filterNot { it.id == regionId } }
 
-        // Delete associated files
+        // Delete associated files. No suspension point since the list was written: a
+        // cancel in between would leave files that nothing lists.
         if (!File(mbtilesPath(regionId)).delete()) {
             Log.w(TAG, "Failed to delete MBTiles file for region $regionId")
         }
@@ -181,16 +194,22 @@ class RegionRepository internal constructor(
     /**
      * Applies [change] to the stored list, writes the result and then publishes it.
      *
+     * Blocking and not suspending, so a caller cannot be cancelled half-way through.
+     *
      * @param change Returns the new list for the current one.
-     * @throws IOException If the stored list cannot be read or the new one cannot be written.
+     * @throws IOException If the stored list cannot be read or the new one cannot be
+     *   written. Both are logged.
      */
-    private suspend fun update(change: (List<RegionMetadata>) -> List<RegionMetadata>) =
-        withContext(Dispatchers.IO) {
-            synchronized(lock) {
-                val updated = change(loadedList())
+    private fun update(change: (List<RegionMetadata>) -> List<RegionMetadata>) =
+        synchronized(lock) {
+            val updated = change(loadedList())
+            try {
                 write(updated)
-                _regions.value = updated
+            } catch (e: IOException) {
+                Log.e(TAG, "Cannot write the region list", e)
+                throw e
             }
+            _regions.value = updated
         }
 
     /**
@@ -203,9 +222,12 @@ class RegionRepository internal constructor(
         if (loaded) return _regions.value
         val file = File(filesDir, METADATA_FILENAME)
         try {
-            // A blank file holds no regions to lose. Writes before the temp-file rename
-            // could leave one behind when the app was killed mid-write.
+            // A blank file holds no regions to lose. Versions before #123 wrote the file
+            // in place, so a kill mid-write could leave it empty.
             val text = if (file.exists()) file.readText() else ""
+            if (file.exists() && text.isBlank()) {
+                Log.w(TAG, "Region list ${file.path} is blank, read as an empty list")
+            }
             _regions.value = if (text.isBlank()) emptyList() else json.decodeFromString(text)
         } catch (e: Exception) {
             Log.e(TAG, "Cannot read region list ${file.path}", e)
@@ -222,12 +244,17 @@ class RegionRepository internal constructor(
      * Writes the region list to a temporary file and renames it over the old one, so a
      * failed write never destroys the stored list; the caller holds [lock].
      *
+     * @param metadata The regions to store.
      * @throws IOException If the list cannot be written.
      */
     private fun write(metadata: List<RegionMetadata>) {
         val file = File(filesDir, METADATA_FILENAME)
         val tmp = File(filesDir, "$METADATA_FILENAME.tmp")
-        tmp.writeText(json.encodeToString(metadata))
+        FileOutputStream(tmp).use { out ->
+            out.write(json.encodeToString(metadata).toByteArray())
+            // Synced, so a power cut after the rename cannot leave an empty list file
+            out.fd.sync()
+        }
         if (!tmp.renameTo(file)) {
             tmp.delete()
             throw IOException("Cannot replace region list ${file.path}")

@@ -68,6 +68,8 @@ import com.openhiker.core.util.FormatUtils
  * Region list and management screen.
  *
  * Displays all downloaded map regions with:
+ * - Red error card when the region list cannot be read or a rename or delete fails
+ *   (the empty state is hidden then)
  * - Total storage usage summary at the top
  * - List of regions showing name, tile count, file size, zoom range, and area
  * - Tap to view on map (navigates to MapScreen centered on region)

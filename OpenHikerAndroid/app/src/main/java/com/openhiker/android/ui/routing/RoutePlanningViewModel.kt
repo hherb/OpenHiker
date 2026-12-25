@@ -124,6 +124,9 @@ class RoutePlanningViewModel @Inject constructor(
     val regions: StateFlow<List<com.openhiker.core.model.RegionMetadata>> =
         regionRepository.regions
 
+    /** Why the region list could not be read, or null; shown in place of "no regions". */
+    val regionLoadError: StateFlow<String?> = regionRepository.loadError
+
     private var computeJob: Job? = null
     private var routingStore: RoutingStore? = null
 

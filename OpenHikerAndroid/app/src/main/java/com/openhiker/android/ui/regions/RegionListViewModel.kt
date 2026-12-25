@@ -120,8 +120,9 @@ class RegionListViewModel @Inject constructor(
     private val _actionError = MutableStateFlow<String?>(null)
 
     /**
-     * What went wrong, for the screen to show: the last rename or delete that failed,
-     * else why the region list could not be read. Null when there is nothing to report.
+     * What went wrong, for the screen to show: the failure of the most recent rename or
+     * delete (cleared by the next one that succeeds), else why the region list could not
+     * be read. Null when there is nothing to report.
      */
     val errorMessage: StateFlow<String?> =
         combine(regionRepository.loadError, _actionError) { loadError, actionError ->

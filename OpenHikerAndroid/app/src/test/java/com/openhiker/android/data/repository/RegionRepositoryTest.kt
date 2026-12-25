@@ -20,6 +20,8 @@ package com.openhiker.android.data.repository
 
 import com.openhiker.core.geo.BoundingBox
 import com.openhiker.core.model.RegionMetadata
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -45,6 +47,7 @@ class RegionRepositoryTest {
     private val regionA = region("region-a", "Innsbruck")
     private val regionB = region("region-b", "Salzburg")
 
+    /** A small region near Innsbruck with the given [id] and [name]. */
     private fun region(id: String, name: String) = RegionMetadata(
         id = id,
         name = name,
@@ -54,8 +57,10 @@ class RegionRepositoryTest {
         tileCount = 1500
     )
 
+    /** A new repository on the test folder, as the app has after a restart. */
     private fun repository() = RegionRepository(tempFolder.root)
 
+    /** The stored region list. */
     private val metadataFile get() = File(tempFolder.root, "regions_metadata.json")
 
     @Test
@@ -160,5 +165,83 @@ class RegionRepositoryTest {
         blocker.delete()
         assertFalse(metadataFile.readText().contains("region-b"))
         assertEquals(listOf(regionA), repository().also { it.loadAll() }.regions.value)
+    }
+
+    @Test
+    fun `a list file that cannot be replaced keeps the in-memory list`() = runTest {
+        val repo = repository().apply { save(regionA) }
+        // A non-empty directory in the list file's place makes the rename fail
+        metadataFile.delete()
+        File(metadataFile, "blocker").apply { parentFile!!.mkdir(); writeText("x") }
+
+        val failure = runCatching { repo.save(regionB) }.exceptionOrNull()
+
+        assertTrue("expected an IOException, got $failure", failure is IOException)
+        assertEquals(listOf(regionA), repo.regions.value)
+        assertFalse(File(tempFolder.root, "regions_metadata.json.tmp").exists())
+    }
+
+    @Test
+    fun `a list file that cannot be opened is reported like an unparseable one`() = runTest {
+        metadataFile.mkdir()
+        val repo = repository()
+
+        repo.loadAll()
+
+        assertTrue(repo.loadError.value!!.startsWith(RegionRepository.LOAD_FAILED_MESSAGE))
+        assertEquals(emptyList<RegionMetadata>(), repo.regionsForTileLookup())
+    }
+
+    @Test
+    fun `a change after a failed tile lookup reads the list again`() = runTest {
+        repository().save(regionA)
+        val good = metadataFile.readText()
+        metadataFile.writeText("broken")
+        val repo = repository()
+        assertEquals(emptyList<RegionMetadata>(), repo.regionsForTileLookup())
+
+        metadataFile.writeText(good)
+        repo.save(regionB)
+
+        assertNull(repo.loadError.value)
+        assertEquals(listOf(regionA, regionB), repo.regions.value)
+    }
+
+    @Test
+    fun `delete removes the region's files, and keeps them when the list cannot be read`() = runTest {
+        repository().save(regionA)
+        val good = metadataFile.readText()
+        val repo = repository()
+        val files = listOf(File(repo.mbtilesPath("region-a")), File(repo.routingDbPath("region-a")))
+        files.forEach { it.writeText("tiles") }
+
+        metadataFile.writeText("broken")
+        val failure = runCatching { repo.delete("region-a") }.exceptionOrNull()
+        assertTrue("expected an IOException, got $failure", failure is IOException)
+        assertTrue(files.all { it.exists() })
+
+        metadataFile.writeText(good)
+        repo.delete("region-a")
+        assertTrue(files.none { it.exists() })
+        assertEquals(emptyList<RegionMetadata>(), repository().also { it.loadAll() }.regions.value)
+    }
+
+    @Test
+    fun `saving a region whose id is listed replaces it`() = runTest {
+        val repo = repository().apply { save(regionA); save(regionB) }
+
+        repo.save(regionA.copy(name = "Tyrol"))
+
+        assertEquals(listOf(regionB, regionA.copy(name = "Tyrol")), repo.regions.value)
+    }
+
+    @Test
+    fun `saves that overlap all end up in the stored list`() = runTest {
+        val repo = repository()
+        val many = (1..50).map { region("region-$it", "Region $it") }
+
+        many.map { async { repo.save(it) } }.awaitAll()
+
+        assertEquals(many.toSet(), repository().also { it.loadAll() }.regions.value.toSet())
     }
 }

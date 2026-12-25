@@ -29,15 +29,17 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
   missing. Details, emulator checks and open points: `docs/TODO/Android/shared-tile-lookup.md`. iOS and
   macOS are not started (see `ROADMAP.md`).
 - **Android region list** (#123). `RegionRepository` reads `regions_metadata.json` on first use, whichever
-  call comes first: `loadAll`, a change, or the tile lookup's blocking `regionsForTileLookup`. So a save
-  after process death no longer writes a list that holds only the new region, and the first tile requests
-  of a session find the regions. A list that cannot be read is never written over: `save`, `rename` and
-  `delete` throw, the Regions tab shows `loadError` in a red card (and hides the empty state), and a
-  download fails before it fetches a tile. The list is written to a temp file that is renamed over the old
-  one, and the in-memory list changes only after the write. A blank file reads as an empty list. The route
-  planner loads the list too, since it can be the first screen after Android restores the app.
-  Follow-ups: #126 (an unparseable list has no way out except clearing the app's data), #125 (Apple
-  counterpart).
+  call comes first: `loadAll`, a change, or the tile lookup's blocking `regionsForTileLookup`. So a save after
+  process death no longer writes a list that holds only the new region, and the first tile requests of a
+  session find the regions. A list that cannot be read is never written over: `save`, `rename` and `delete`
+  throw, the Regions tab shows `loadError` in a red card (and hides the empty state), the route planner's
+  region dropdown shows it in place of "No regions downloaded", and a download fails before it fetches a tile.
+  The list is written to a temp file that is synced and then renamed over the old one, and the in-memory list
+  changes only after the write. A blank file reads as an empty list. The route planner loads the list too,
+  since it can be the first screen after Android restores the app. Follow-ups: #126 (an unparseable list has
+  no way out except clearing the app's data), #128 (the map does not report an unreadable list; the error card
+  cannot be retried or dismissed), #129 (a download cancelled during its final save; unsynced renames in two
+  other stores), #125 (Apple counterpart).
 - **Android cloud-drive sync** (`service/sync/`) covers planned routes, saved routes (track Base64) and
   waypoints (photo and thumbnail Base64), one `SyncChannel` per type. `SyncStateStore`
   (`data/sync/`) keeps this device's last-sync time and the deletions not yet in the manifest. The
@@ -217,12 +219,12 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
 - **Waypoint categories** are stored as the shared raw value (`waterSource`) on all platforms. Android's
   Room DB v2 migrates v1 rows that held the enum name. Read stored strings with
   `WaypointCategory.fromStored`, which accepts both forms (#61).
-- **Last PRs:** #127 (Android #123), #119 (Android shared tile lookup), #118 (Android parallel tile
-  download), #116 (#115), #114 (#112, #113), #111 (#110, #105 part 3), #109 (#107), #108 (Android #102), #106 (#104, #105 parts 1–2), #103
-  (Android #77, Apple #80), #101 (Android #100), #99 (Android #72), #97 (Apple #84, #86), #96 (Android #95),
-  #94 (Apple #91, #93), #92 (Apple #89), #88 (Apple #85), #83 (Apple #78, #81), #79 (Apple #75), #76 (Android
-  #74), #73 (Android #68), #70 (#61 plus Android sync of saved routes and waypoints; fixes #69), #67 (Android
-  waypoint altitude, #65), #64 (Apple invalid altitudes, #63).
+- **Last PRs:** #127 (Android #123), #119 (Android shared tile lookup), #118 (Android parallel tile download),
+  #116 (#115), #114 (#112, #113), #111 (#110, #105 part 3), #109 (#107), #108 (Android #102), #106 (#104, #105
+  parts 1–2), #103 (Android #77, Apple #80), #101 (Android #100), #99 (Android #72), #97 (Apple #84, #86), #96
+  (Android #95), #94 (Apple #91, #93), #92 (Apple #89), #88 (Apple #85), #83 (Apple #78, #81), #79 (Apple
+  #75), #76 (Android #74), #73 (Android #68), #70 (#61 plus Android sync of saved routes and waypoints; fixes
+  #69), #67 (Android waypoint altitude, #65), #64 (Apple invalid altitudes, #63).
 - **User manuals** for all four platforms are in `docs/user/` (commit `0913fe4`).
 
 ## Baseline (checked 2026-11-15; Xcode 27.2)
@@ -232,7 +234,7 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
 | iOS tests (`OpenHikerTests`) | `xcodebuild test … -scheme OpenHiker` on `iPhone 17,OS=27.0` | **148/148 pass** (2026-11-26) |
 | watchOS build | `… -scheme 'OpenHiker Watch App'` on `Apple Watch Ultra 3 (49mm),OS=26.5` | builds |
 | macOS build | `… -scheme 'OpenHiker macOS' -destination 'platform=macOS'` | builds |
-| Android tests | `cd OpenHikerAndroid && ./gradlew test --continue` | all pass (`:core` 354/354, `:app` 300/300 per variant; 2026-12-25) |
+| Android tests | `cd OpenHikerAndroid && ./gradlew test --continue` | all pass (`:core` 354/354, `:app` 308/308 per variant; 2026-12-25) |
 
 The older destinations (iPhone 16 Pro, Apple Watch Ultra 2) only have old runtimes installed (iOS 18.4, watchOS
 11.x), and the iPhone 16 Pro run failed to find a destination (exit 70). CLAUDE.md and the skills now pin current
@@ -289,6 +291,10 @@ and WeatherKit framework build files kept Xcode-generated IDs (`6F81…`), not t
 - #125: Apple: an unreadable `regions_metadata.json` is read as an empty list and overwritten by the next
   save (counterpart of #123).
 - #126: Android: rebuild the region list from the region files when it cannot be read.
+- #128: Android regions: the map does not report an unreadable region list, and the error card on the
+  Regions tab cannot be retried or dismissed.
+- #129: Android: a download cancelled during its final save deletes the files of a listed region;
+  `PlannedRouteRepository` and `SyncStateStore` rename without a sync.
 - #23: Android service and ViewModel test coverage. Pattern for a ViewModel whose collaborators need a
   Context: an `internal` constructor that takes their flows and functions, and an `@Inject` constructor
   that passes them in (`SyncStatusViewModel`, tested in `SyncStatusViewModelTest`). Register test

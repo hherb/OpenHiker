@@ -58,8 +58,12 @@ class FakeRegionDataSource(
     override fun routingDbPath(regionId: String): String =
         File(regionsDir, "$regionId.routing.db").absolutePath
 
+    /** Test helper: how often [loadAll] was called. */
+    var loadAllCalls = 0
+
     override suspend fun loadAll() {
-        // No-op — data is set directly via setRegions() in tests.
+        // Data is set directly via setRegions() in tests; only the call is counted.
+        loadAllCalls++
     }
 
     override suspend fun save(metadata: RegionMetadata) {

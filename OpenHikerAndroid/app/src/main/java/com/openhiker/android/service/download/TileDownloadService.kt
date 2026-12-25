@@ -174,6 +174,10 @@ class TileDownloadService @Inject constructor(
      * all tiles within the bounding box across the specified zoom levels,
      * and saves the region metadata on completion.
      *
+     * Fails before any tile is fetched if the region list cannot be read, and fails if
+     * the finished region cannot be added to the list. The region's files are removed in
+     * both cases.
+     *
      * @param name Display name for the region.
      * @param boundingBox Geographic extent to download.
      * @param minZoom Minimum zoom level to download (inclusive).
@@ -195,7 +199,8 @@ class TileDownloadService @Inject constructor(
 
         val store = WritableTileStore(mbtilesPath)
         try {
-            // Fail before any tile is fetched if the finished region could not be listed
+            // Fail before any tile is fetched if the region list cannot be read: save()
+            // would refuse to add the finished region
             regionRepository.loadAll()
             regionRepository.loadError.value?.let { throw IOException(it) }
 
