@@ -635,6 +635,9 @@ struct RegionSelectorView: View {
 
         Task {
             do {
+                // A region list that cannot be read could not list the download (#125)
+                try regionStorage.loadRegionsOrThrow()
+
                 var totalTiles = 0
                 let mbtilesURL = try await tileDownloader.downloadRegion(request, server: selectedTileServer) { progress in
                     totalTiles = progress.totalTiles
@@ -653,7 +656,7 @@ struct RegionSelectorView: View {
                     )
                 }
 
-                await MainActor.run {
+                try await MainActor.run {
                     // Save the region to storage
                     let region = regionStorage.createRegion(
                         from: request,
@@ -661,7 +664,7 @@ struct RegionSelectorView: View {
                         tileCount: totalTiles,
                         hasRoutingData: routingDataBuilt
                     )
-                    regionStorage.saveRegion(region)
+                    try regionStorage.saveRegion(region)
 
                     // Transfer to watch if connected
                     if watchConnectivity.isPaired {

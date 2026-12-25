@@ -677,6 +677,9 @@ extension WatchConnectivityManager: WCSessionDelegate {
 
         Task {
             do {
+                // A region list that cannot be read could not list the download (#125)
+                try storage.loadRegionsOrThrow()
+
                 let downloader = TileDownloader()
                 let mbtilesURL = try await downloader.downloadRegion(request) { progress in
                     print("Watch tile request: \(progress.downloadedTiles)/\(progress.totalTiles) tiles")
@@ -687,7 +690,7 @@ extension WatchConnectivityManager: WCSessionDelegate {
                     mbtilesURL: mbtilesURL,
                     tileCount: request.boundingBox.estimateTileCount(zoomLevels: request.zoomLevels)
                 )
-                storage.saveRegion(region)
+                try storage.saveRegion(region)
 
                 // Transfer tiles immediately so the watch gets a usable map ASAP
                 let metadata = storage.metadata(for: region)
@@ -771,7 +774,7 @@ extension WatchConnectivityManager: WCSessionDelegate {
                 fileSizeBytes: region.fileSizeBytes,
                 hasRoutingData: true
             )
-            storage.saveRegion(updatedRegion)
+            try storage.saveRegion(updatedRegion)
 
             // Step 4: Transfer routing database to watch
             let metadata = storage.metadata(for: updatedRegion)

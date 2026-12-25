@@ -275,6 +275,16 @@ final class WatchConnectivityReceiver: NSObject, ObservableObject {
     /// The name of the most recently received region (for UI feedback).
     @Published var lastReceivedRegion: String?
 
+    /// Why the region list could not be read; `nil` when the last read worked (#125).
+    ///
+    /// While it is set, a region sent from the iPhone cannot be listed and no region can
+    /// be renamed, so the unreadable list is never written over.
+    @Published private(set) var regionListError: String?
+
+    /// Why the last change to the region list could not be saved; `nil` once a change
+    /// is saved again.
+    @Published private(set) var regionSaveError: String?
+
     /// The active WatchConnectivity session, or `nil` if not supported.
     private var session: WCSession?
 
@@ -628,7 +638,7 @@ extension WatchConnectivityReceiver: WCSessionDelegate {
             )
 
             // Save metadata
-            saveRegionMetadata(regionMetadata)
+            try saveRegionMetadata(regionMetadata)
 
             DispatchQueue.main.async {
                 self.availableRegions.append(regionMetadata)
@@ -647,6 +657,8 @@ extension WatchConnectivityReceiver: WCSessionDelegate {
 
         } catch {
             print("Error saving received MBTiles: \(error.localizedDescription)")
+            // The transfer has ended, so the map stops waiting for the requested tiles.
+            DispatchQueue.main.async { self.isTileRequestPending = false }
         }
     }
 
@@ -728,7 +740,7 @@ extension WatchConnectivityReceiver: WCSessionDelegate {
                     tileCount: existing.tileCount,
                     hasRoutingData: true
                 )
-                saveRegionMetadata(updated)
+                try saveRegionMetadata(updated)
 
                 // Update the in-memory @Published array so UI reflects the change
                 DispatchQueue.main.async {
@@ -779,32 +791,56 @@ extension WatchConnectivityReceiver: WCSessionDelegate {
         }
     }
 
+    /// The JSON file that lists the regions stored on the watch.
+    private var regionListURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+            .appendingPathComponent(RegionListFile.fileName)
+    }
+
+    /// Publishes ``regionListError`` on the main thread, and only when it changes: the map
+    /// reads the list often, and every assignment would redraw the views that observe it.
+    ///
+    /// - Parameter message: Why the list cannot be read, or `nil` when it reads.
+    private func publishRegionListError(_ message: String?) {
+        DispatchQueue.main.async {
+            if self.regionListError != message {
+                self.regionListError = message
+            }
+        }
+    }
+
     /// Persists a ``RegionMetadata`` object to the JSON metadata file.
     ///
     /// If a region with the same ID already exists, it is replaced. The full
     /// metadata array is then re-encoded and written to disk.
     ///
     /// - Parameter metadata: The ``RegionMetadata`` to save.
-    private func saveRegionMetadata(_ metadata: RegionMetadata) {
-        let documentsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        let metadataURL = documentsDir.appendingPathComponent("regions_metadata.json")
-
-        var allMetadata = loadAllRegionMetadata()
-        allMetadata.removeAll { $0.id == metadata.id }
-        allMetadata.append(metadata)
-
+    /// - Throws: ``RegionListError`` when the stored list cannot be read or the new one
+    ///   cannot be written. The stored list is then unchanged, and the reason is published
+    ///   in ``regionListError`` or ``regionSaveError``.
+    private func saveRegionMetadata(_ metadata: RegionMetadata) throws {
         do {
-            let data = try JSONEncoder().encode(allMetadata)
-            try data.write(to: metadataURL)
+            try RegionListFile.update(at: regionListURL) { (all: inout [RegionMetadata]) in
+                all.removeAll { $0.id == metadata.id }
+                all.append(metadata)
+            }
+            publishRegionListError(nil)
+            DispatchQueue.main.async { self.regionSaveError = nil }
         } catch {
-            print("Error saving region metadata: \(error.localizedDescription)")
+            if case RegionListError.unreadable = error {
+                publishRegionListError(error.localizedDescription)
+            } else {
+                DispatchQueue.main.async { self.regionSaveError = error.localizedDescription }
+            }
+            throw error
         }
     }
 
     /// Renames a region in the local metadata store and updates the in-memory list.
     ///
     /// Loads all metadata from disk, replaces the matching entry with the new name,
-    /// writes the updated array back, and refreshes ``availableRegions``.
+    /// writes the updated array back, and refreshes ``availableRegions``. If the list
+    /// cannot be saved, the name stays as it was and the Regions list shows why.
     ///
     /// - Parameters:
     ///   - regionId: The UUID of the region to rename.
@@ -814,7 +850,12 @@ extension WatchConnectivityReceiver: WCSessionDelegate {
         guard let index = allMetadata.firstIndex(where: { $0.id == regionId }) else { return }
         var updated = allMetadata[index]
         updated.name = newName
-        saveRegionMetadata(updated)
+        do {
+            try saveRegionMetadata(updated)
+        } catch {
+            // Logged and published by saveRegionMetadata
+            return
+        }
         DispatchQueue.main.async {
             if let idx = self.availableRegions.firstIndex(where: { $0.id == regionId }) {
                 self.availableRegions[idx] = updated
@@ -824,19 +865,18 @@ extension WatchConnectivityReceiver: WCSessionDelegate {
 
     /// Loads all saved region metadata from the JSON file on disk.
     ///
-    /// - Returns: An array of ``RegionMetadata`` objects, or an empty array if
-    ///   the file doesn't exist or can't be decoded.
+    /// - Returns: An array of ``RegionMetadata`` objects. Empty if the file doesn't
+    ///   exist, and also if it cannot be read; ``regionListError`` then says why, so
+    ///   the Regions list can tell "unreadable" from "no maps".
     func loadAllRegionMetadata() -> [RegionMetadata] {
-        let documentsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        let metadataURL = documentsDir.appendingPathComponent("regions_metadata.json")
-
-        guard FileManager.default.fileExists(atPath: metadataURL.path),
-              let data = try? Data(contentsOf: metadataURL),
-              let metadata = try? JSONDecoder().decode([RegionMetadata].self, from: data) else {
+        do {
+            let metadata: [RegionMetadata] = try RegionListFile.load(from: regionListURL)
+            publishRegionListError(nil)
+            return metadata
+        } catch {
+            publishRegionListError(error.localizedDescription)
             return []
         }
-
-        return metadata
     }
 
     // MARK: - User Info (Waypoint Sync)

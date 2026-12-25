@@ -543,9 +543,15 @@ struct PlannedRoutesListView: View {
             Group {
                 if regionStorage.regions.isEmpty {
                     ContentUnavailableView {
-                        Label("No Regions Downloaded", systemImage: "map")
+                        Label(
+                            regionStorage.loadError == nil ? "No Regions Downloaded" : "Cannot Read Regions",
+                            systemImage: "map"
+                        )
                     } description: {
-                        Text("Download a map region with routing data enabled before planning a route.")
+                        Text(
+                            regionStorage.loadError
+                                ?? "Download a map region with routing data enabled before planning a route."
+                        )
                     } actions: {
                         Button {
                             showingRegionPicker = false
@@ -697,10 +703,13 @@ struct RegionsListView: View {
     /// Whether the rename alert is displayed.
     @State private var showRenameAlert = false
 
+    /// Why the last rename or delete failed, shown in an alert; `nil` when none failed.
+    @State private var regionError: String?
+
     var body: some View {
         NavigationStack {
             Group {
-                if storage.regions.isEmpty {
+                if storage.regions.isEmpty && storage.loadError == nil {
                     ContentUnavailableView(
                         "No Regions Downloaded",
                         systemImage: "map",
@@ -747,6 +756,19 @@ struct RegionsListView: View {
                     }
                 }
             }
+            // The region list could not be read (#125); shown even when the list is empty.
+            .safeAreaInset(edge: .top) {
+                if let loadError = storage.loadError {
+                    Label(
+                        loadError + "\n" + RegionListError.unreadableAdvice,
+                        systemImage: "exclamationmark.triangle.fill"
+                    )
+                        .font(.footnote)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                        .background(.orange.opacity(0.15))
+                }
+            }
             .navigationTitle("Downloaded Regions")
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
@@ -787,13 +809,28 @@ struct RegionsListView: View {
             Button("Rename") {
                 if let region = regionToRename,
                    !renameText.trimmingCharacters(in: .whitespaces).isEmpty {
-                    storage.renameRegion(region, to: renameText.trimmingCharacters(in: .whitespaces))
-                    watchConnectivity.sendAvailableRegions()
+                    do {
+                        try storage.renameRegion(region, to: renameText.trimmingCharacters(in: .whitespaces))
+                        watchConnectivity.sendAvailableRegions()
+                    } catch {
+                        regionError = error.localizedDescription
+                    }
                 }
                 regionToRename = nil
             }
         } message: {
             Text("Enter a new name for this region.")
+        }
+        .alert(
+            "Could Not Change Region",
+            isPresented: Binding(
+                get: { regionError != nil },
+                set: { if !$0 { regionError = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(regionError ?? "")
         }
     }
 
@@ -801,7 +838,11 @@ struct RegionsListView: View {
     ///
     /// - Parameter offsets: The index positions of the regions to delete.
     private func deleteRegions(at offsets: IndexSet) {
-        storage.deleteRegions(at: offsets)
+        do {
+            try storage.deleteRegions(at: offsets)
+        } catch {
+            regionError = error.localizedDescription
+        }
     }
 
     /// Initiates a WatchConnectivity file transfer for the specified region.

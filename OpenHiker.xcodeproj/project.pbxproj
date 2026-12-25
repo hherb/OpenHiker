@@ -75,6 +75,7 @@
 		1A0000010000000000000062 /* RouteProjection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0000010000000000000062 /* RouteProjection.swift */; };
 		1A0000010000000000000063 /* FixPlausibilityGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0000010000000000000063 /* FixPlausibilityGate.swift */; };
 		1A0000010000000000000064 /* TrackAltitude.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0000010000000000000064 /* TrackAltitude.swift */; };
+		1A0000010000000000000066 /* RegionListFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0000010000000000000066 /* RegionListFile.swift */; };
 		1B0000010000000000000001 /* OpenHikerWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B0000010000000000000001 /* OpenHikerWatchApp.swift */; };
 		1B0000010000000000000002 /* WatchContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B0000010000000000000002 /* WatchContentView.swift */; };
 		1B0000010000000000000003 /* WatchAssets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 2B0000010000000000000003 /* WatchAssets.xcassets */; };
@@ -123,6 +124,7 @@
 		1B0000010000000000000063 /* RouteProjection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0000010000000000000062 /* RouteProjection.swift */; };
 		1B0000010000000000000064 /* FixPlausibilityGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0000010000000000000063 /* FixPlausibilityGate.swift */; };
 		1B0000010000000000000065 /* TrackAltitude.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0000010000000000000064 /* TrackAltitude.swift */; };
+		1B0000010000000000000067 /* RegionListFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0000010000000000000066 /* RegionListFile.swift */; };
 		1C0000010000000000000001 /* OpenHikerMacApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C0000010000000000000001 /* OpenHikerMacApp.swift */; };
 		1C0000010000000000000002 /* MacContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C0000010000000000000002 /* MacContentView.swift */; };
 		1C0000010000000000000003 /* OpenHikerCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C0000010000000000000003 /* OpenHikerCommands.swift */; };
@@ -174,6 +176,7 @@
 		1C0000010000000000000030 /* PeerTransferService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A000001000000000000004F /* PeerTransferService.swift */; };
 		1C0000010000000000000031 /* MacPeerSendView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C0000010000000000000013 /* MacPeerSendView.swift */; };
 		1C0000010000000000000032 /* TrackAltitude.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0000010000000000000064 /* TrackAltitude.swift */; };
+		1C0000010000000000000034 /* RegionListFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0000010000000000000066 /* RegionListFile.swift */; };
 		1D0000010000000000000001 /* WatchHealthRelayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D0000010000000000000001 /* WatchHealthRelayTests.swift */; };
 		1D0000010000000000000002 /* iOSRouteGuidanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D0000010000000000000002 /* iOSRouteGuidanceTests.swift */; };
 		1D0000010000000000000003 /* iOSLocationManagerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D0000010000000000000003 /* iOSLocationManagerTests.swift */; };
@@ -181,6 +184,7 @@
 		1D0000010000000000000005 /* PlannedRouteStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D0000010000000000000005 /* PlannedRouteStoreTests.swift */; };
 		1D0000010000000000000006 /* CloudSyncManagerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D0000010000000000000006 /* CloudSyncManagerTests.swift */; };
 		1D0000010000000000000007 /* CloudKitStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D0000010000000000000007 /* CloudKitStoreTests.swift */; };
+		1D0000010000000000000008 /* RegionStorageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D0000010000000000000008 /* RegionStorageTests.swift */; };
 		6F81B2D52F3F76EF00218D95 /* HealthKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F10000010000000000000001 /* HealthKit.framework */; };
 		6F81B2D82F3F76F100218D95 /* WeatherKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F10000010000000000000002 /* WeatherKit.framework */; };
 /* End PBXBuildFile section */
@@ -285,6 +289,7 @@
 		2A0000010000000000000062 /* RouteProjection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RouteProjection.swift; sourceTree = "<group>"; };
 		2A0000010000000000000063 /* FixPlausibilityGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FixPlausibilityGate.swift; sourceTree = "<group>"; };
 		2A0000010000000000000064 /* TrackAltitude.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrackAltitude.swift; sourceTree = "<group>"; };
+		2A0000010000000000000066 /* RegionListFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RegionListFile.swift; sourceTree = "<group>"; };
 		2B0000010000000000000001 /* OpenHikerWatchApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenHikerWatchApp.swift; sourceTree = "<group>"; };
 		2B0000010000000000000002 /* WatchContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchContentView.swift; sourceTree = "<group>"; };
 		2B0000010000000000000003 /* WatchAssets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = WatchAssets.xcassets; sourceTree = "<group>"; };
@@ -333,6 +338,7 @@
 		2D0000010000000000000005 /* PlannedRouteStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlannedRouteStoreTests.swift; sourceTree = "<group>"; };
 		2D0000010000000000000006 /* CloudSyncManagerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSyncManagerTests.swift; sourceTree = "<group>"; };
 		2D0000010000000000000007 /* CloudKitStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudKitStoreTests.swift; sourceTree = "<group>"; };
+		2D0000010000000000000008 /* RegionStorageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RegionStorageTests.swift; sourceTree = "<group>"; };
 		3A0000010000000000000001 /* OpenHiker.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OpenHiker.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		3B0000010000000000000001 /* OpenHiker Watch App.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "OpenHiker Watch App.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		3C0000010000000000000001 /* OpenHiker macOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "OpenHiker macOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -578,6 +584,7 @@
 				2A0000010000000000000015 /* WaypointStore.swift */,
 				2A0000010000000000000019 /* RouteStore.swift */,
 				2A0000010000000000000031 /* RoutingStore.swift */,
+				2A0000010000000000000066 /* RegionListFile.swift */,
 			);
 			path = Storage;
 			sourceTree = "<group>";
@@ -674,6 +681,7 @@
 				2D0000010000000000000005 /* PlannedRouteStoreTests.swift */,
 				2D0000010000000000000006 /* CloudSyncManagerTests.swift */,
 				2D0000010000000000000007 /* CloudKitStoreTests.swift */,
+				2D0000010000000000000008 /* RegionStorageTests.swift */,
 			);
 			path = OpenHikerTests;
 			sourceTree = "<group>";
@@ -904,6 +912,7 @@
 				1A0000010000000000000062 /* RouteProjection.swift in Sources */,
 				1A0000010000000000000063 /* FixPlausibilityGate.swift in Sources */,
 				1A0000010000000000000064 /* TrackAltitude.swift in Sources */,
+				1A0000010000000000000066 /* RegionListFile.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -957,6 +966,7 @@
 				1B0000010000000000000063 /* RouteProjection.swift in Sources */,
 				1B0000010000000000000064 /* FixPlausibilityGate.swift in Sources */,
 				1B0000010000000000000065 /* TrackAltitude.swift in Sources */,
+				1B0000010000000000000067 /* RegionListFile.swift in Sources */,
 				1B0000010000000000000062 /* TrackOnlyScene.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -1015,6 +1025,7 @@
 				1C0000010000000000000030 /* PeerTransferService.swift in Sources */,
 				1C0000010000000000000031 /* MacPeerSendView.swift in Sources */,
 				1C0000010000000000000032 /* TrackAltitude.swift in Sources */,
+				1C0000010000000000000034 /* RegionListFile.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -1029,6 +1040,7 @@
 				1D0000010000000000000005 /* PlannedRouteStoreTests.swift in Sources */,
 				1D0000010000000000000006 /* CloudSyncManagerTests.swift in Sources */,
 				1D0000010000000000000007 /* CloudKitStoreTests.swift in Sources */,
+				1D0000010000000000000008 /* RegionStorageTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

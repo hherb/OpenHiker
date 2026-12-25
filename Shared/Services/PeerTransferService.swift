@@ -687,7 +687,7 @@ extension PeerTransferService: MCSessionDelegate {
                 print("PeerTransferService: Saved MBTiles to \(destURL.lastPathComponent)")
 
                 // Save region metadata now so the region is available even if routes follow
-                RegionStorage.shared.saveRegion(region)
+                try RegionStorage.shared.saveRegion(region)
             } catch {
                 transferState = .failed("Failed to save MBTiles: \(error.localizedDescription)")
             }
@@ -704,7 +704,7 @@ extension PeerTransferService: MCSessionDelegate {
                 }
                 try FileManager.default.moveItem(at: localURL, to: destURL)
                 // Re-save region metadata to reflect routing data availability
-                RegionStorage.shared.saveRegion(region)
+                try RegionStorage.shared.saveRegion(region)
                 print("PeerTransferService: Saved routing DB for '\(region.name)'")
             } catch {
                 transferState = .failed("Failed to save routing DB: \(error.localizedDescription)")
