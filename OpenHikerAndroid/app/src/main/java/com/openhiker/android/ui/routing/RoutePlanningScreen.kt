@@ -96,6 +96,7 @@ fun RoutePlanningScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val regions by viewModel.regions.collectAsState()
+    val regionLoadError by viewModel.regionLoadError.collectAsState()
 
     Scaffold(
         topBar = {
@@ -121,6 +122,7 @@ fun RoutePlanningScreen(
             // Region selector
             RegionSelector(
                 regions = regions,
+                loadError = regionLoadError,
                 selectedRegionId = uiState.selectedRegionId,
                 onSelectRegion = viewModel::selectRegion
             )
@@ -277,11 +279,18 @@ fun RoutePlanningScreen(
 
 /**
  * Region selector dropdown.
+ *
+ * @param regions The downloaded regions to choose from.
+ * @param loadError Why the region list could not be read, or null. Shown in place of
+ *   "No regions downloaded", which would be false then.
+ * @param selectedRegionId The chosen region's ID, or null if none is chosen yet.
+ * @param onSelectRegion Called with the ID of the region the user picks.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RegionSelector(
     regions: List<com.openhiker.core.model.RegionMetadata>,
+    loadError: String?,
     selectedRegionId: String?,
     onSelectRegion: (String) -> Unit
 ) {
@@ -318,7 +327,7 @@ private fun RegionSelector(
             }
             if (regions.isEmpty()) {
                 DropdownMenuItem(
-                    text = { Text(stringResource(R.string.route_no_regions)) },
+                    text = { Text(loadError ?: stringResource(R.string.route_no_regions)) },
                     onClick = { expanded = false },
                     enabled = false
                 )

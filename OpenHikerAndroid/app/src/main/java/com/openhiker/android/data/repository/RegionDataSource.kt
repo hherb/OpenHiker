@@ -24,9 +24,8 @@ import kotlinx.coroutines.flow.StateFlow
 /**
  * Abstraction for region metadata operations.
  *
- * Provides the public API surface for [RegionRepository], enabling
- * unit testing of ViewModels without requiring an Android Context.
- * Production code uses [RegionRepository]; tests use a fake implementation.
+ * The part of [RegionRepository] that ViewModels use, so their tests can run
+ * against an in-memory fake. Production code uses [RegionRepository].
  */
 interface RegionDataSource {
 
@@ -39,15 +38,38 @@ interface RegionDataSource {
     /** File path for a region's routing database. */
     fun routingDbPath(regionId: String): String
 
-    /** Loads all region metadata from disk into the [regions] StateFlow. */
+    /**
+     * Why the stored region list could not be read. Null if it has not been read yet or
+     * the last read worked.
+     */
+    val loadError: StateFlow<String?>
+
+    /**
+     * Loads all region metadata from disk into the [regions] StateFlow.
+     *
+     * Never throws: a failure is published in [loadError].
+     */
     suspend fun loadAll()
 
-    /** Saves a new region's metadata and adds it to the in-memory list. */
+    /**
+     * Saves a new region's metadata and adds it to the in-memory list.
+     *
+     * @throws java.io.IOException If the stored list cannot be read or written; nothing
+     *   is changed then.
+     */
     suspend fun save(metadata: RegionMetadata)
 
-    /** Updates the name of an existing region. */
+    /**
+     * Updates the name of an existing region.
+     *
+     * @throws java.io.IOException As for [save].
+     */
     suspend fun rename(regionId: String, newName: String)
 
-    /** Deletes a region: removes metadata, MBTiles file, and routing database. */
+    /**
+     * Deletes a region: removes metadata, MBTiles file, and routing database.
+     *
+     * @throws java.io.IOException As for [save]; the region's files are kept then.
+     */
     suspend fun delete(regionId: String)
 }

@@ -148,8 +148,8 @@ class MapViewModel @Inject constructor(
 
     init {
         viewModelScope.launch { restoreCameraPosition() }
-        // Not behind the camera read: the tile lookup needs the region list before
-        // the map asks for its first tiles.
+        // For the region boundary overlays. The tile lookup reads the list itself on
+        // first use, so this need not finish before the map asks for its first tiles.
         viewModelScope.launch { regionRepository.loadAll() }
         observeDefaultTileServer()
     }
