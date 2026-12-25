@@ -30,11 +30,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
+import java.io.IOException
 import javax.inject.Inject
 
 /**
@@ -115,6 +117,17 @@ class RegionListViewModel @Inject constructor(
     /** Region pending deletion confirmation, or null if no delete dialog is showing. */
     val deleteDialogRegion: StateFlow<RegionMetadata?> = _deleteDialogRegion.asStateFlow()
 
+    private val _actionError = MutableStateFlow<String?>(null)
+
+    /**
+     * What went wrong, for the screen to show: the last rename or delete that failed,
+     * else why the region list could not be read. Null when there is nothing to report.
+     */
+    val errorMessage: StateFlow<String?> =
+        combine(regionRepository.loadError, _actionError) { loadError, actionError ->
+            actionError ?: loadError
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
     init {
         viewModelScope.launch {
             regionRepository.loadAll()
@@ -160,12 +173,19 @@ class RegionListViewModel @Inject constructor(
     /**
      * Renames a region and persists the change.
      *
+     * Closes the rename dialog either way; a failure is shown through [errorMessage].
+     *
      * @param regionId The region UUID to rename.
      * @param newName The new display name.
      */
     fun renameRegion(regionId: String, newName: String) {
         viewModelScope.launch {
-            regionRepository.rename(regionId, newName)
+            _actionError.value = try {
+                regionRepository.rename(regionId, newName)
+                null
+            } catch (e: IOException) {
+                "Cannot rename the region: ${e.message}"
+            }
             _renameDialogRegion.value = null
         }
     }
@@ -189,11 +209,18 @@ class RegionListViewModel @Inject constructor(
     /**
      * Deletes a region: removes metadata, MBTiles file, and routing database.
      *
+     * Closes the delete dialog either way; a failure is shown through [errorMessage].
+     *
      * @param regionId The region UUID to delete.
      */
     fun deleteRegion(regionId: String) {
         viewModelScope.launch {
-            regionRepository.delete(regionId)
+            _actionError.value = try {
+                regionRepository.delete(regionId)
+                null
+            } catch (e: IOException) {
+                "Cannot delete the region: ${e.message}"
+            }
             _deleteDialogRegion.value = null
         }
     }

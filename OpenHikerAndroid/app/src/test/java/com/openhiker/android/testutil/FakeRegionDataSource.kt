@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
+import java.io.IOException
 
 /**
  * Fake implementation of [RegionDataSource] for unit testing.
@@ -41,6 +42,12 @@ class FakeRegionDataSource(
 
     override val regions: StateFlow<List<RegionMetadata>> = _regions.asStateFlow()
 
+    /** Test helper: set to make the fake report an unreadable region list. */
+    override val loadError = MutableStateFlow<String?>(null)
+
+    /** Test helper: when set, [save], [rename] and [delete] throw it and change nothing. */
+    var failure: IOException? = null
+
     /** Directory mirroring the real regions directory structure. */
     val regionsDir: File
         get() = File(tempDir, "regions").also { it.mkdirs() }
@@ -56,6 +63,7 @@ class FakeRegionDataSource(
     }
 
     override suspend fun save(metadata: RegionMetadata) {
+        failure?.let { throw it }
         val current = _regions.value.toMutableList()
         current.removeAll { it.id == metadata.id }
         current.add(metadata)
@@ -63,6 +71,7 @@ class FakeRegionDataSource(
     }
 
     override suspend fun rename(regionId: String, newName: String) {
+        failure?.let { throw it }
         _regions.value = _regions.value.map { region ->
             if (region.id == regionId) region.copy(name = newName)
             else region
@@ -70,6 +79,7 @@ class FakeRegionDataSource(
     }
 
     override suspend fun delete(regionId: String) {
+        failure?.let { throw it }
         _regions.value = _regions.value.filterNot { it.id == regionId }
         File(mbtilesPath(regionId)).delete()
         File(routingDbPath(regionId)).delete()

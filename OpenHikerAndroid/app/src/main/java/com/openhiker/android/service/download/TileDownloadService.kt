@@ -195,6 +195,10 @@ class TileDownloadService @Inject constructor(
 
         val store = WritableTileStore(mbtilesPath)
         try {
+            // Fail before any tile is fetched if the finished region could not be listed
+            regionRepository.loadAll()
+            regionRepository.loadError.value?.let { throw IOException(it) }
+
             store.create(name, boundingBox, minZoom, maxZoom, tileServer.id)
 
             val allTiles = mutableListOf<TileCoordinate>()

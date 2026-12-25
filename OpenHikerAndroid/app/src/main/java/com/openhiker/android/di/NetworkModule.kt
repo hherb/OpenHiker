@@ -197,12 +197,14 @@ object NetworkModule {
      *
      * It reads the region list from [RegionRepository] on every lookup, so regions
      * downloaded or deleted while the app runs are picked up without further wiring.
+     * The repository reads the list from disk on the first lookup, so the first tile
+     * request of a session already finds the regions.
      */
     @Provides
     @Singleton
     fun provideRegionTileLookup(regionRepository: RegionRepository): RegionTileLookup =
         RegionTileLookup(
-            regions = { regionRepository.regions.value },
+            regions = { regionRepository.regionsForTileLookup() },
             open = { region -> openRegionStore(regionRepository.mbtilesPath(region.id)) }
         )
 

@@ -36,6 +36,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.IOException
 
 /**
  * Unit tests for [RegionListViewModel].
@@ -394,5 +395,53 @@ class RegionListViewModelTest {
         advanceUntilIdle()
 
         assertEquals(3_000_000L, viewModel.totalStorageBytesFlow.value)
+    }
+
+    // ── Errors ─────────────────────────────────────────────────
+
+    @Test
+    fun `an unreadable region list is shown as the error message`() = runTest(testDispatcher) {
+        fakeDataSource.loadError.value = "Cannot read the list of downloaded regions: bad JSON"
+        viewModel = createViewModel()
+        advanceUntilIdle()
+
+        assertEquals(
+            "Cannot read the list of downloaded regions: bad JSON",
+            viewModel.errorMessage.value
+        )
+    }
+
+    @Test
+    fun `a failed rename is shown, closes the dialog and keeps the name`() = runTest(testDispatcher) {
+        fakeDataSource.setRegions(listOf(regionA))
+        fakeDataSource.failure = IOException("disk full")
+        viewModel = createViewModel()
+        advanceUntilIdle()
+
+        viewModel.showRenameDialog(regionA)
+        viewModel.renameRegion("region-a", "New Name")
+        advanceUntilIdle()
+
+        assertEquals("Cannot rename the region: disk full", viewModel.errorMessage.value)
+        assertNull(viewModel.renameDialogRegion.value)
+        assertEquals("Innsbruck", fakeDataSource.regions.value.single().name)
+    }
+
+    @Test
+    fun `a failed delete is shown and a later success clears it`() = runTest(testDispatcher) {
+        fakeDataSource.setRegions(listOf(regionA))
+        fakeDataSource.failure = IOException("disk full")
+        viewModel = createViewModel()
+        advanceUntilIdle()
+
+        viewModel.deleteRegion("region-a")
+        advanceUntilIdle()
+        assertEquals("Cannot delete the region: disk full", viewModel.errorMessage.value)
+        assertEquals(listOf(regionA), fakeDataSource.regions.value)
+
+        fakeDataSource.failure = null
+        viewModel.deleteRegion("region-a")
+        advanceUntilIdle()
+        assertNull(viewModel.errorMessage.value)
     }
 }

@@ -90,6 +90,7 @@ fun RegionListScreen(
     val totalStorageBytes by viewModel.totalStorageBytesFlow.collectAsState()
     val renameRegion by viewModel.renameDialogRegion.collectAsState()
     val deleteRegion by viewModel.deleteDialogRegion.collectAsState()
+    val errorMessage by viewModel.errorMessage.collectAsState()
 
     // Rename dialog
     renameRegion?.let { region ->
@@ -128,64 +129,85 @@ fun RegionListScreen(
             }
         }
     ) { innerPadding ->
-        if (regions.isEmpty()) {
-            // Empty state
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(
-                        Icons.Default.Map,
-                        contentDescription = null,
-                        modifier = Modifier.padding(bottom = 16.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "No downloaded regions",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Tap + to download a map region for offline use",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+        Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+            errorMessage?.let { RegionErrorCard(it) }
+            if (regions.isEmpty() && errorMessage == null) {
+                // Empty state, hidden while an error says why no region is listed
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            Icons.Default.Map,
+                            contentDescription = null,
+                            modifier = Modifier.padding(bottom = 16.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "No downloaded regions",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Tap + to download a map region for offline use",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-                    .padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                // Storage summary header
-                item {
-                    StorageSummary(
-                        totalBytes = totalStorageBytes,
-                        regionCount = regions.size
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                }
+            } else if (regions.isNotEmpty()) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // Storage summary header
+                    item {
+                        StorageSummary(
+                            totalBytes = totalStorageBytes,
+                            regionCount = regions.size
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
 
-                // Region cards (display items precomputed on IO dispatcher)
-                items(displayItems, key = { it.metadata.id }) { displayItem ->
-                    RegionCard(
-                        item = displayItem,
-                        onViewOnMap = { onViewOnMap(displayItem.metadata) },
-                        onRename = { viewModel.showRenameDialog(displayItem.metadata) },
-                        onDelete = { viewModel.showDeleteDialog(displayItem.metadata) }
-                    )
-                }
+                    // Region cards (display items precomputed on IO dispatcher)
+                    items(displayItems, key = { it.metadata.id }) { displayItem ->
+                        RegionCard(
+                            item = displayItem,
+                            onViewOnMap = { onViewOnMap(displayItem.metadata) },
+                            onRename = { viewModel.showRenameDialog(displayItem.metadata) },
+                            onDelete = { viewModel.showDeleteDialog(displayItem.metadata) }
+                        )
+                    }
 
-                item { Spacer(modifier = Modifier.height(80.dp)) } // FAB clearance
+                    item { Spacer(modifier = Modifier.height(80.dp)) } // FAB clearance
+                }
             }
         }
+    }
+}
+
+/**
+ * Red card above the region list that says why the list could not be read, or why
+ * a rename or delete failed.
+ *
+ * @param message The error to show.
+ */
+@Composable
+private fun RegionErrorCard(message: String) {
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+    ) {
+        Text(
+            text = message,
+            modifier = Modifier.padding(16.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onErrorContainer
+        )
     }
 }
 

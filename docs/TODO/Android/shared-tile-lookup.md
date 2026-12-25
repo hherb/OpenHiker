@@ -1,6 +1,6 @@
 # Shared Tile Lookup — Android
 
-Status: done on branch `feat/android-shared-tile-lookup` (2026-12-24). Design:
+Status: done, merged in PR #119 (2026-12-24). Design:
 `docs/planning/2026-12-23-shared-tile-lookup-design.md`. Plan:
 `docs/planning/2026-12-24-shared-tile-lookup-android-plan.md`. Apple counterparts, not started:
 `docs/TODO/iOS/shared-tile-lookup.md` and `docs/TODO/macOS/shared-tile-lookup.md`.
@@ -68,6 +68,7 @@ looked at while choosing the region.
 - Deferred: #121 (on the map screen the download sheet closes when the download ends, so a failure or the
   missing-tiles note is seen only when the sheet is opened again).
 - Deferred: #122 (the download retries 403 and 404 and ignores `Retry-After`).
-- Deferred: #123 (saving a region can overwrite the region list if it was not loaded; loading it at app start
-  would also close the gap in which the first tile requests skip the regions).
+- Done since (#123): the region list is read on first use, by the tile lookup too, so the first tile
+  requests of a session no longer skip the regions, and a save can no longer overwrite a list that was not
+  loaded or could not be read.
 - Deferred: #124 (whether MapLibre's ambient cache keeps region-supplied tiles without expiry).

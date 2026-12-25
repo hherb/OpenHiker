@@ -127,6 +127,11 @@ class RoutePlanningViewModel @Inject constructor(
     private var computeJob: Job? = null
     private var routingStore: RoutingStore? = null
 
+    init {
+        // The planner can be the first screen after Android restores the app (#123)
+        viewModelScope.launch { regionRepository.loadAll() }
+    }
+
     /**
      * Selects a region for route planning.
      *
