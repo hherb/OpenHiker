@@ -26,6 +26,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
@@ -240,6 +241,40 @@ class TileHttpClientTest {
         assertEquals(404 to "gone", get())
         assertEquals(200 to "back", get())
         assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `an empty tile is not cached`() {
+        server.enqueue(tile(""))
+        server.enqueue(tile("").removeHeader("Content-Length").setChunkedBody("", 1))
+        server.enqueue(tile("back"))
+
+        assertEquals(200 to "", get())
+        assertEquals(200 to "", get())
+        assertEquals(200 to "back", get())
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun `an error whose body breaks off keeps its status and Retry-After`() {
+        server.enqueue(
+            tile("x".repeat(100_000)).setResponseCode(429)
+                .setHeader("Retry-After", "3600")
+                .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
+        )
+
+        client.newCall(Request.Builder().url(tileUrl).build()).execute().use {
+            assertEquals(429, it.code)
+            assertEquals("3600", it.header("Retry-After"))
+        }
+    }
+
+    @Test
+    fun `a Retry-After too large for OkHttp does not break the request`() {
+        server.enqueue(tile("busy").setResponseCode(503).setHeader("Retry-After", "9999999999"))
+
+        assertEquals(503 to "busy", get())
+        assertEquals(1, server.requestCount)
     }
 
     @Test
