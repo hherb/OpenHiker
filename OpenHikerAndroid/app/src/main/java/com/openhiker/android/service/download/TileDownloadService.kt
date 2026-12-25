@@ -24,6 +24,7 @@ import com.openhiker.android.data.repository.RegionRepository
 import com.openhiker.android.di.TileDownloadClient
 import com.openhiker.android.service.osm.OSMDataDownloader
 import com.openhiker.android.service.routing.RoutingGraphBuilder
+import com.openhiker.android.util.mapConcurrently
 import com.openhiker.core.geo.BoundingBox
 import com.openhiker.core.geo.TileCoordinate
 import com.openhiker.core.geo.TileRange
@@ -34,7 +35,6 @@ import com.openhiker.core.model.TileServer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -56,13 +56,16 @@ import javax.inject.Singleton
 /**
  * Service for downloading map tiles from a tile server into an MBTiles database.
  *
- * Downloads tiles in batches with rate limiting to comply with OSM tile usage
+ * Downloads tiles in parallel with rate limiting to comply with OSM tile usage
  * policy. Supports cancellation, exponential backoff retry, and real-time
  * progress reporting via [StateFlow].
  *
  * Key design decisions:
- * - Rate limiting: 50ms delay between tile requests to respect OSM policy
- * - Batch processing: Commits to database every [TILES_PER_BATCH] tiles
+ * - Concurrency: as many requests in flight as the tile HTTP client allows
+ *   (see [mapConcurrently]), because tile servers take about a second per tile
+ * - Rate limiting: a new request starts at most every 50ms to respect OSM policy
+ * - Batch processing: Writes to the database every [TILES_PER_BATCH] tiles, each
+ *   batch in one transaction that never spans a suspension
  * - Retry: [MAX_RETRY_ATTEMPTS] attempts with exponential backoff (2s, 4s, 8s, 16s)
  * - Subdomain distribution: Deterministic hash for HTTP cache coherence
  */
@@ -130,24 +133,26 @@ class TileDownloadService @Inject constructor(
             )
 
             var downloadedCount = 0
-            var batchCount = 0
-            store.beginTransaction()
+            val pendingTiles = ArrayList<Pair<TileCoordinate, ByteArray>>(TILES_PER_BATCH)
 
-            for (tile in allTiles) {
-                ensureActive()
+            // Tiles are fetched in parallel but collected here one at a time, so the
+            // store only ever has a single writer.
+            mapConcurrently(
+                items = allTiles,
+                maxInFlight = httpClient.dispatcher.maxRequests,
+                startIntervalMs = RATE_LIMIT_DELAY_MS
+            ) { tile -> downloadTileWithRetry(tile, tileServer) }
+                .collect { (tile, tileData) ->
+                    // A tile that failed every retry is left out of the region
+                    if (tileData == null) return@collect
 
-                val tileData = downloadTileWithRetry(tile, tileServer)
-                if (tileData != null) {
-                    store.insertTile(tile, tileData)
-                    downloadedCount++
-                    batchCount++
-
-                    if (batchCount >= TILES_PER_BATCH) {
-                        store.commitTransaction()
-                        store.beginTransaction()
-                        batchCount = 0
+                    pendingTiles += tile to tileData
+                    if (pendingTiles.size >= TILES_PER_BATCH) {
+                        store.insertTiles(pendingTiles)
+                        pendingTiles.clear()
                     }
 
+                    downloadedCount++
                     _progress.value = RegionDownloadProgress(
                         regionId = regionId,
                         totalTiles = totalTiles,
@@ -157,13 +162,8 @@ class TileDownloadService @Inject constructor(
                     )
                 }
 
-                delay(RATE_LIMIT_DELAY_MS)
-            }
-
-            // Commit any remaining tiles in the final batch
-            if (batchCount > 0) {
-                store.commitTransaction()
-            }
+            // Store the tiles left over from the final, partial batch
+            store.insertTiles(pendingTiles)
 
             store.close()
 
@@ -198,18 +198,12 @@ class TileDownloadService @Inject constructor(
             regionId
         } catch (e: CancellationException) {
             // Clean up on cancellation
-            try {
-                store.rollbackTransaction()
-            } catch (_: Exception) { }
             store.close()
             File(mbtilesPath).delete()
             File(regionRepository.routingDbPath(regionId)).delete()
             _progress.value = null
             throw e
         } catch (e: Exception) {
-            try {
-                store.rollbackTransaction()
-            } catch (_: Exception) { }
             store.close()
 
             _progress.value = RegionDownloadProgress(
@@ -351,10 +345,10 @@ class TileDownloadService @Inject constructor(
     companion object {
         private const val TAG = "TileDownloadService"
 
-        /** Delay between tile requests in milliseconds (OSM policy compliance). */
+        /** Minimum time between two tile request starts in milliseconds (OSM policy compliance). */
         private const val RATE_LIMIT_DELAY_MS = 50L
 
-        /** Number of tiles to insert before committing a database transaction. */
+        /** Number of tiles held in memory before they are written in one database transaction. */
         private const val TILES_PER_BATCH = 150
 
         /** Maximum number of retry attempts for a failed tile download. */
