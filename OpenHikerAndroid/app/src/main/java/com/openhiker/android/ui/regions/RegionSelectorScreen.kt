@@ -56,6 +56,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -75,6 +76,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.LifecycleEventObserver
 import com.openhiker.android.ui.components.TileSourceSelector
+import com.openhiker.android.util.networkReturns
+import com.openhiker.android.util.onlineStates
 import com.openhiker.core.geo.BoundingBox
 import com.openhiker.core.model.DownloadStatus
 import com.openhiker.core.model.TileServer
@@ -155,12 +158,19 @@ fun RegionSelectorScreen(
         }
     }
 
-    // Setup map
+    // Reload the style under a new source name, and with it every tile, each time the
+    // network comes back: MapLibre does not ask again for a tile that failed without one.
+    var tileReloads by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
-        val styleUri = "asset://styles/${TileServer.OPEN_TOPO_MAP.id}.json"
+        onlineStates(context).networkReturns().collect { tileReloads++ }
+    }
+
+    // Set the map style, again each time the network comes back
+    LaunchedEffect(tileReloads) {
+        val styleJson = TileServer.OPEN_TOPO_MAP.mapStyleJson(tileReloads)
         mapView.getMapAsync { map ->
             mapLibreMap = map
-            map.setStyle(Style.Builder().fromUri(styleUri))
+            map.setStyle(Style.Builder().fromJson(styleJson))
         }
     }
 
@@ -577,6 +587,14 @@ private fun RegionSelectorSheet(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.primary
                 )
+                if (downloadProgress.missingTiles > 0) {
+                    Text(
+                        text = "${downloadProgress.missingTiles} of " +
+                            "${downloadProgress.totalTiles} tiles could not be downloaded.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
                 Spacer(modifier = Modifier.height(8.dp))
                 Button(
                     onClick = onNavigateBack,

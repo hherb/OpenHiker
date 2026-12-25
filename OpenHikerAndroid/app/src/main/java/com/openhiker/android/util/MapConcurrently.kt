@@ -33,8 +33,9 @@ import kotlinx.coroutines.sync.Semaphore
  *
  * Results arrive in completion order, not input order, so each is paired with its item.
  * The collector runs one result at a time; a slow collector slows the transforms down
- * instead of piling results up in memory. An exception thrown by [transform] cancels the
- * remaining work and fails the flow.
+ * once 64 results (the default channel buffer) are waiting, so results never pile up
+ * without limit. An exception thrown by [transform] cancels the remaining work and
+ * fails the flow; a collector that stops cancels it too.
  *
  * @param items The inputs to process.
  * @param maxInFlight Maximum number of transforms running at the same time.

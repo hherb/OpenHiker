@@ -147,10 +147,10 @@ class MapViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     init {
-        viewModelScope.launch {
-            restoreCameraPosition()
-            regionRepository.loadAll()
-        }
+        viewModelScope.launch { restoreCameraPosition() }
+        // Not behind the camera read: the tile lookup needs the region list before
+        // the map asks for its first tiles.
+        viewModelScope.launch { regionRepository.loadAll() }
         observeDefaultTileServer()
     }
 
@@ -244,16 +244,18 @@ class MapViewModel @Inject constructor(
     }
 
     /**
-     * Returns the MapLibre style URI for the current map mode.
+     * Returns the MapLibre style for the current map mode.
      *
-     * For online mode: `asset://styles/<server-id>.json`
-     * For offline mode: generated JSON string from OfflineStyleGenerator
+     * For online mode: a style that fetches tiles from the selected tile server.
+     * For offline mode: a style that reads the selected region's MBTiles file.
      *
-     * @return A style URI string or JSON string.
+     * @param generation Counts the reloads of an online map. A new value makes
+     *   MapLibre request every tile again; see [TileServer.mapStyleJson].
+     * @return A MapLibre style document as a JSON string.
      */
-    fun getStyleUri(): String {
+    fun getStyleJson(generation: Int = 0): String {
         return when (val mode = _mapMode.value) {
-            is MapMode.Online -> "asset://styles/${mode.tileServer.id}.json"
+            is MapMode.Online -> mode.tileServer.mapStyleJson(generation)
             is MapMode.Offline -> OfflineStyleGenerator.generateOfflineStyle(mode.mbtilesPath)
         }
     }

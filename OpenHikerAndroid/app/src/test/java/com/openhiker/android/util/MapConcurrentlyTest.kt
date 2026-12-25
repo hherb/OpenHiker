@@ -19,12 +19,14 @@
 package com.openhiker.android.util
 
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/** Tests [mapConcurrently] on virtual time: its limits, its results and how it stops. */
 class MapConcurrentlyTest {
 
     @Test
@@ -63,6 +65,22 @@ class MapConcurrentlyTest {
 
         assertEquals(10, startTimes.size)
         assertTrue(startTimes.zipWithNext().all { (a, b) -> b - a >= 50 })
+    }
+
+    @Test
+    fun `a collector that stops cancels the transforms still running`() = runTest {
+        var started = 0
+        var finished = 0
+
+        mapConcurrently((1..20).toList(), maxInFlight = 3, startIntervalMs = 10) {
+            started++
+            delay(100L * it)
+            finished++
+        }.first()
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(1, finished)
+        assertTrue(started < 20)
     }
 
     @Test

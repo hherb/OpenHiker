@@ -19,11 +19,15 @@
 package com.openhiker.android.data.db.tiles
 
 import android.database.sqlite.SQLiteDatabase
+import android.util.Log
 import com.openhiker.core.formats.MbTilesSchema
 import com.openhiker.core.geo.BoundingBox
 import com.openhiker.core.geo.TileCoordinate
+import com.openhiker.core.model.TileServer
 import java.io.Closeable
 import java.io.File
+
+private const val TAG = "TileStore"
 
 /**
  * Errors that can occur during MBTiles tile operations.
@@ -44,6 +48,7 @@ sealed class TileStoreError(message: String) : Exception(message) {
  * @property maxZoom Maximum available zoom level.
  * @property bounds Geographic extent, or null if not specified.
  * @property center Default view centre, or null if not specified.
+ * @property tileServerId Id of the tile server the tiles came from (see [TileServer.id]).
  */
 data class MbTilesMetadata(
     val name: String? = null,
@@ -51,7 +56,8 @@ data class MbTilesMetadata(
     val minZoom: Int = 0,
     val maxZoom: Int = 22,
     val bounds: BoundingBox? = null,
-    val center: Triple<Double, Double, Int>? = null // lat, lon, zoom
+    val center: Triple<Double, Double, Int>? = null, // lat, lon, zoom
+    val tileServerId: String = TileServer.OPEN_TOPO_MAP.id
 )
 
 /**
@@ -89,11 +95,13 @@ class TileStore(private val path: String) : Closeable {
             throw TileStoreError.FileNotFound(path)
         }
         try {
+            // Android's default handler deletes a database it finds damaged. A region
+            // with one bad page still has most of its tiles, so only log it.
             db = SQLiteDatabase.openDatabase(
                 path,
                 null,
                 SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS
-            )
+            ) { Log.e(TAG, "Region tile file is damaged: $path") }
             metadata = loadMetadata()
         } catch (e: Exception) {
             throw TileStoreError.DatabaseError(e.message ?: "Failed to open database")
@@ -215,7 +223,11 @@ class TileStore(private val path: String) : Closeable {
             minZoom = metadataMap[MbTilesSchema.META_KEY_MIN_ZOOM]?.toIntOrNull() ?: 0,
             maxZoom = metadataMap[MbTilesSchema.META_KEY_MAX_ZOOM]?.toIntOrNull() ?: 22,
             bounds = bounds,
-            center = center
+            center = center,
+            tileServerId = TileServer.idFromMetadata(
+                tileServerId = metadataMap[MbTilesSchema.META_KEY_TILE_SERVER],
+                attribution = metadataMap[MbTilesSchema.META_KEY_ATTRIBUTION]
+            )
         )
     }
 }

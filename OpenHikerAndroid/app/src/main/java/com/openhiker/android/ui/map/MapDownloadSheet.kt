@@ -222,6 +222,14 @@ fun MapDownloadSheet(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.primary
                 )
+                if (downloadProgress.missingTiles > 0) {
+                    Text(
+                        text = "${downloadProgress.missingTiles} of " +
+                            "${downloadProgress.totalTiles} tiles could not be downloaded.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
                 Spacer(modifier = Modifier.height(8.dp))
                 Button(
                     onClick = onDismiss,

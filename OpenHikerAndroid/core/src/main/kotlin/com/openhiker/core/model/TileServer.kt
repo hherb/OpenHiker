@@ -18,7 +18,14 @@
 
 package com.openhiker.core.model
 
+import com.openhiker.core.geo.TileCoordinate
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import kotlin.math.abs
 
 /**
@@ -47,6 +54,9 @@ data class TileServer(
     companion object {
         /** Standard raster tile size in pixels. */
         const val TILE_SIZE_PIXELS = 256
+
+        /** Version of the MapLibre style specification that [mapStyleJson] writes. */
+        private const val MAP_STYLE_VERSION = 8
 
         /** OpenTopoMap — topographic contour map with hiking trails. */
         val OPEN_TOPO_MAP = TileServer(
@@ -77,6 +87,79 @@ data class TileServer(
 
         /** All available tile servers, ordered by preference. */
         val ALL = listOf(OPEN_TOPO_MAP, CYCLOSM, OSM_STANDARD)
+
+        /** Text in an MBTiles `attribution` that identifies OpenTopoMap tiles. */
+        private const val ATTRIBUTION_MARK_OPEN_TOPO_MAP = "OpenTopoMap"
+
+        /** Text in an MBTiles `attribution` that identifies CyclOSM tiles. */
+        private const val ATTRIBUTION_MARK_CYCLOSM = "CyclOSM"
+
+        /**
+         * Finds the tile server and tile coordinate a tile URL points to.
+         *
+         * The reverse of [buildTileUrl]. Any of a server's subdomains is accepted.
+         * The URL must match a server's template exactly: a different scheme, a
+         * query string or a `@2x` suffix is not a match. Nor is a tile that does not
+         * exist at its zoom level (see [TileCoordinate.isValid]).
+         *
+         * @param url The URL to examine.
+         * @param servers The servers to match against. Defaults to [ALL].
+         * @return The server and the tile coordinate, or null if the URL is not a
+         *   tile URL of any of the servers.
+         */
+        fun parseTileUrl(
+            url: String,
+            servers: List<TileServer> = ALL
+        ): Pair<TileServer, TileCoordinate>? {
+            for (server in servers) {
+                val groups = server.urlRegex.matchEntire(url)?.groups ?: continue
+                val x = groups["x"]?.value?.toIntOrNull() ?: continue
+                val y = groups["y"]?.value?.toIntOrNull() ?: continue
+                val z = groups["z"]?.value?.toIntOrNull() ?: continue
+                val tile = TileCoordinate(x = x, y = y, z = z)
+                if (tile.isValid) return server to tile
+            }
+            return null
+        }
+
+        /**
+         * Works out which tile server the tiles of an MBTiles file came from.
+         *
+         * New Android downloads record the server id under `tile_server`. Other
+         * files do not, so the attribution text decides: the iOS app has always
+         * written it, the Android app never did. A file with neither is an old
+         * Android download and is taken to be OpenTopoMap, the default source. An
+         * attribution that names neither OpenTopoMap nor CyclOSM is taken to be
+         * OpenStreetMap Standard.
+         *
+         * @param tileServerId The file's `tile_server` metadata value, if any.
+         * @param attribution The file's `attribution` metadata value, if any.
+         * @return The id of the tile server (see [TileServer.id]).
+         */
+        fun idFromMetadata(tileServerId: String?, attribution: String?): String = when {
+            tileServerId != null -> tileServerId
+            attribution == null -> OPEN_TOPO_MAP.id
+            ATTRIBUTION_MARK_OPEN_TOPO_MAP in attribution -> OPEN_TOPO_MAP.id
+            ATTRIBUTION_MARK_CYCLOSM in attribution -> CYCLOSM.id
+            else -> OSM_STANDARD.id
+        }
+    }
+
+    /**
+     * [urlTemplate] as a regular expression with named groups `z`, `x` and `y`,
+     * for [parseTileUrl]. `{s}` matches any of [subdomains].
+     */
+    private val urlRegex: Regex by lazy {
+        val placeholders = mapOf(
+            "{s}" to subdomains.joinToString("|", "(?:", ")") { Regex.escape(it) },
+            "{z}" to "(?<z>\\d+)",
+            "{x}" to "(?<x>\\d+)",
+            "{y}" to "(?<y>\\d+)"
+        )
+        Regex(
+            urlTemplate.split(Regex("(?=\\{[szxy]\\})|(?<=\\{[szxy]\\})"))
+                .joinToString("") { placeholders[it] ?: Regex.escape(it) }
+        )
     }
 
     /**
@@ -106,5 +189,43 @@ data class TileServer(
         }
 
         return url
+    }
+
+    /**
+     * Builds the MapLibre style that draws this server's tiles in an online map.
+     *
+     * The style has one raster source, with one tile URL per subdomain, and one
+     * layer that draws it.
+     *
+     * @param generation A counter that becomes part of the source's name. MapLibre
+     *   keeps the tiles of a source for as long as its name stays the same, including
+     *   tiles that failed to load, which it does not request again (seen with MapLibre
+     *   11.5.2). Passing a new value makes it discard them all and request every
+     *   visible tile afresh.
+     * @return A complete MapLibre style document as a JSON string.
+     */
+    fun mapStyleJson(generation: Int = 0): String {
+        val sourceId = "$id-$generation"
+        val tileUrls = subdomains.map { urlTemplate.replace("{s}", it) }
+            .ifEmpty { listOf(urlTemplate) }
+
+        return buildJsonObject {
+            put("version", MAP_STYLE_VERSION)
+            putJsonObject("sources") {
+                putJsonObject(sourceId) {
+                    put("type", "raster")
+                    putJsonArray("tiles") { tileUrls.forEach { add(it) } }
+                    put("tileSize", tileSize)
+                    put("attribution", attribution)
+                }
+            }
+            putJsonArray("layers") {
+                addJsonObject {
+                    put("id", sourceId)
+                    put("type", "raster")
+                    put("source", sourceId)
+                }
+            }
+        }.toString()
     }
 }
