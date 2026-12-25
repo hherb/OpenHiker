@@ -275,14 +275,17 @@ final class WatchConnectivityReceiver: NSObject, ObservableObject {
     /// The name of the most recently received region (for UI feedback).
     @Published var lastReceivedRegion: String?
 
-    /// Why the region list could not be read; `nil` when the last read worked (#125).
+    /// Why the region list could not be read (#125). Set by the last read that failed;
+    /// cleared by the next read or change that reads the list.
     ///
-    /// While it is set, a region sent from the iPhone cannot be listed and no region can
-    /// be renamed, so the unreadable list is never written over.
+    /// While the file stays unreadable, a region sent from the iPhone is not added to the
+    /// stored list and no region can be renamed, because each change reads the file again
+    /// first. That is why an unreadable list is never written over.
     @Published private(set) var regionListError: String?
 
-    /// Why the last change to the region list could not be saved; `nil` once a change
-    /// is saved again.
+    /// Why the region list could not be written, from the last write that failed; `nil`
+    /// once a change is saved. A change refused because the list cannot be read is
+    /// reported in ``regionListError``.
     @Published private(set) var regionSaveError: String?
 
     /// The active WatchConnectivity session, or `nil` if not supported.
@@ -345,6 +348,8 @@ final class WatchConnectivityReceiver: NSObject, ObservableObject {
             return
         }
 
+        guard canListReceivedRegion() else { return }
+
         lastTileRequestTime = Date()
         DispatchQueue.main.async { self.isTileRequestPending = true }
 
@@ -353,12 +358,42 @@ final class WatchConnectivityReceiver: NSObject, ObservableObject {
             "lat": coordinate.latitude,
             "lon": coordinate.longitude,
             "radiusKm": radiusKm
-        ], replyHandler: { _ in
-            // Phone acknowledged the request; tiles will arrive via file transfer
+        ], replyHandler: { response in
+            // "downloading" means tiles will arrive via file transfer
+            self.stopWaitingIfRefused(response)
         }, errorHandler: { error in
             print("Error requesting tiles: \(error.localizedDescription)")
             DispatchQueue.main.async { self.isTileRequestPending = false }
         })
+    }
+
+    /// Whether a region sent by the iPhone could be added to the watch's region list.
+    ///
+    /// The requests to the iPhone check this first. While the list cannot be read, a
+    /// received region is not listed and its map file is left unlisted on the watch, so
+    /// asking for one would only use battery and storage.
+    ///
+    /// - Returns: `false` when the list cannot be read; ``regionListError`` then says why.
+    private func canListReceivedRegion() -> Bool {
+        do {
+            let _: [RegionMetadata] = try RegionListFile.load(from: regionListURL)
+            return true
+        } catch {
+            publishRegionListError(error.localizedDescription)
+            return false
+        }
+    }
+
+    /// Stops waiting for tiles when the iPhone answered a request with `"error"`.
+    ///
+    /// No file follows such an answer (for example when the iPhone cannot read its own
+    /// region list), so the map must not keep showing that tiles are on their way.
+    ///
+    /// - Parameter response: The iPhone's reply to a region or tile request.
+    private func stopWaitingIfRefused(_ response: [String: Any]) {
+        guard response["status"] as? String == "error" else { return }
+        print("iPhone refused the request: \(response["reason"] as? String ?? "no reason given")")
+        DispatchQueue.main.async { self.isTileRequestPending = false }
     }
 
     /// Asks the iPhone for an existing downloaded region covering the given coordinate.
@@ -381,6 +416,8 @@ final class WatchConnectivityReceiver: NSObject, ObservableObject {
             return
         }
 
+        guard canListReceivedRegion() else { return }
+
         lastTileRequestTime = Date()
         DispatchQueue.main.async { self.isTileRequestPending = true }
 
@@ -393,6 +430,7 @@ final class WatchConnectivityReceiver: NSObject, ObservableObject {
             print("Region request reply: \(status)")
             // Both "transferring" and "downloading" mean a file is on its way;
             // isTileRequestPending will be cleared when the file arrives.
+            self.stopWaitingIfRefused(response)
         }, errorHandler: { error in
             print("Error requesting region: \(error.localizedDescription)")
             DispatchQueue.main.async { self.isTileRequestPending = false }
@@ -591,6 +629,9 @@ extension WatchConnectivityReceiver: WCSessionDelegate {
     /// Moves the file to the `Documents/regions/` directory, creates a ``RegionMetadata``
     /// object from the transfer metadata, and persists it to the JSON metadata file.
     ///
+    /// If the region list cannot be read or saved, the map file stays in `regions/`, the
+    /// region is not added to ``availableRegions`` and no `.regionFileReceived` is posted.
+    ///
     /// - Parameters:
     ///   - file: The received WCSession file containing the MBTiles database.
     ///   - metadata: The transfer metadata dictionary with region details.
@@ -702,6 +743,9 @@ extension WatchConnectivityReceiver: WCSessionDelegate {
     /// corresponding MBTiles file. The region's metadata is updated to reflect
     /// that routing data is now available.
     ///
+    /// If the region list cannot be read or saved, the file stays in `regions/` and the
+    /// region is not marked as having routing data; the Regions list shows why.
+    ///
     /// - Parameters:
     ///   - file: The received WCSession file containing the routing database.
     ///   - metadata: The transfer metadata dictionary with the region ID and name.
@@ -727,11 +771,13 @@ extension WatchConnectivityReceiver: WCSessionDelegate {
 
             try FileManager.default.moveItem(at: file.fileURL, to: destinationURL)
 
-            // Update existing region metadata to reflect routing data availability
-            let allMetadata = loadAllRegionMetadata()
-            if let index = allMetadata.firstIndex(where: { $0.id == regionId }) {
-                let existing = allMetadata[index]
-                let updated = RegionMetadata(
+            // Update existing region metadata to reflect routing data availability. The
+            // stored region is changed, so a rename made since it was last read is kept.
+            var marked: RegionMetadata?
+            try updateRegionList { all in
+                guard let index = all.firstIndex(where: { $0.id == regionId }) else { return }
+                let existing = all[index]
+                all[index] = RegionMetadata(
                     id: existing.id,
                     name: existing.name,
                     boundingBox: existing.boundingBox,
@@ -740,8 +786,9 @@ extension WatchConnectivityReceiver: WCSessionDelegate {
                     tileCount: existing.tileCount,
                     hasRoutingData: true
                 )
-                try saveRegionMetadata(updated)
-
+                marked = all[index]
+            }
+            if let updated = marked {
                 // Update the in-memory @Published array so UI reflects the change
                 DispatchQueue.main.async {
                     if let regionIndex = self.availableRegions.firstIndex(where: { $0.id == regionId }) {
@@ -797,8 +844,9 @@ extension WatchConnectivityReceiver: WCSessionDelegate {
             .appendingPathComponent(RegionListFile.fileName)
     }
 
-    /// Publishes ``regionListError`` on the main thread, and only when it changes: the map
-    /// reads the list often, and every assignment would redraw the views that observe it.
+    /// Publishes ``regionListError`` on the main thread. Always queued, because `MapView`
+    /// reads the list while SwiftUI builds its body; and only when the value changes, or
+    /// each redraw would publish again and cause the next.
     ///
     /// - Parameter message: Why the list cannot be read, or `nil` when it reads.
     private func publishRegionListError(_ message: String?) {
@@ -815,15 +863,23 @@ extension WatchConnectivityReceiver: WCSessionDelegate {
     /// metadata array is then re-encoded and written to disk.
     ///
     /// - Parameter metadata: The ``RegionMetadata`` to save.
+    /// - Throws: As ``updateRegionList(_:)``.
+    private func saveRegionMetadata(_ metadata: RegionMetadata) throws {
+        try updateRegionList { all in
+            all.removeAll { $0.id == metadata.id }
+            all.append(metadata)
+        }
+    }
+
+    /// Reads the stored region list, applies `change` and writes it.
+    ///
+    /// - Parameter change: Edits the stored regions in place.
     /// - Throws: ``RegionListError`` when the stored list cannot be read or the new one
     ///   cannot be written. The stored list is then unchanged, and the reason is published
     ///   in ``regionListError`` or ``regionSaveError``.
-    private func saveRegionMetadata(_ metadata: RegionMetadata) throws {
+    private func updateRegionList(_ change: (inout [RegionMetadata]) -> Void) throws {
         do {
-            try RegionListFile.update(at: regionListURL) { (all: inout [RegionMetadata]) in
-                all.removeAll { $0.id == metadata.id }
-                all.append(metadata)
-            }
+            try RegionListFile.update(at: regionListURL, change)
             publishRegionListError(nil)
             DispatchQueue.main.async { self.regionSaveError = nil }
         } catch {
@@ -838,24 +894,29 @@ extension WatchConnectivityReceiver: WCSessionDelegate {
 
     /// Renames a region in the local metadata store and updates the in-memory list.
     ///
-    /// Loads all metadata from disk, replaces the matching entry with the new name,
-    /// writes the updated array back, and refreshes ``availableRegions``. If the list
-    /// cannot be saved, the name stays as it was and the Regions list shows why.
+    /// Changes only the name of the stored region, writes the list back, and refreshes
+    /// ``availableRegions``. If the list cannot be read or saved, the name stays as it
+    /// was and the Regions list shows why. A region that is not on the watch's stored
+    /// list is left alone.
     ///
     /// - Parameters:
     ///   - regionId: The UUID of the region to rename.
     ///   - newName: The new name for the region.
     func renameRegion(_ regionId: UUID, to newName: String) {
-        let allMetadata = loadAllRegionMetadata()
-        guard let index = allMetadata.firstIndex(where: { $0.id == regionId }) else { return }
-        var updated = allMetadata[index]
-        updated.name = newName
+        var renamed: RegionMetadata?
         do {
-            try saveRegionMetadata(updated)
+            // The name changes on the stored region, so a change made since it was last
+            // read (routing data arriving from the iPhone) is kept
+            try updateRegionList { all in
+                guard let index = all.firstIndex(where: { $0.id == regionId }) else { return }
+                all[index].name = newName
+                renamed = all[index]
+            }
         } catch {
-            // Logged and published by saveRegionMetadata
+            // Logged and published by updateRegionList
             return
         }
+        guard let updated = renamed else { return }
         DispatchQueue.main.async {
             if let idx = self.availableRegions.firstIndex(where: { $0.id == regionId }) {
                 self.availableRegions[idx] = updated

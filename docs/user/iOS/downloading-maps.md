@@ -71,8 +71,8 @@ Your region appears in the **Downloaded** tab. From there you can:
 
 If the iPhone cannot read its list of downloaded regions, an orange banner above the list says so. The map
 files are still on the iPhone, but until the list can be read, regions cannot be downloaded, received,
-renamed or deleted: the app never writes a new list over one it could not read. A rename or delete that
-fails shows the reason in an alert.
+renamed or deleted: the app never writes a new list over one it could not read. A download, rename or
+delete that fails shows the reason in an alert.
 
 ## Quick Download from Navigation
 

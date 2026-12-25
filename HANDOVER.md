@@ -43,19 +43,26 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
 - **Apple region list** (#125, same rule as Android #123). `RegionListFile` (`Shared/Storage/`) reads and
   writes `regions_metadata.json` on all three platforms. A missing or blank file is an empty list; a file
   that cannot be read or decoded throws `RegionListError.unreadable` and is never written over. `update`
-  reads the list from disk, applies the change and writes it with `.atomic`, under a lock. iOS and macOS:
-  `RegionStorage.saveRegion`, `renameRegion`, `deleteRegion` and `deleteRegions(at:)` throw, and
+  (the only way to write) reads the list from disk, applies the change and writes it with `.atomic`, under
+  a lock. Change one field of the stored record inside its closure; do not save a whole record built from
+  an older copy (`renameRegion`, `markRoutingDataBuilt`, the watch's `updateRegionList`). `Region` and
+  `RegionMetadata` use synthesized `Codable`, so a new field must be optional, or every stored list becomes
+  unreadable (`testListsInTheStoredFormatAreRead`). iOS and macOS: `RegionStorage`'s changes throw, and
   `loadError` is published. The region lists show it in an orange banner and hide the empty state, the
-  route planner's region picker shows it in place of "No Regions Downloaded", and a rename or delete that
-  fails shows an alert. Downloads (both iOS download screens, macOS, the watch's tile request) call
-  `loadRegionsOrThrow()` first, so they fail before the first tile. `deleteRegion` takes the region off the
-  list before it deletes the files, and throws if a file cannot be deleted. `deleteRegions(at:)` resolves
-  its offsets first; before, deleting several rows at once deleted the wrong regions. watchOS:
-  `WatchConnectivityReceiver` publishes `regionListError` (read) and `regionSaveError` (write), shown as
-  "Region list problem" in the Regions tab; a region from the iPhone is not listed while the list is
-  unreadable. Tests: `RegionStorageTests` (the store takes its folder in `init(documentsDirectory:)`).
-  Follow-up: #130 (no way out of an unreadable list, unlisted files after a failed save, the maps do not
-  report it).
+  route planner's region picker shows it, and a rename or delete that fails shows a "Region Problem" alert.
+  Downloads (both iOS download screens, macOS, the watch's tile request) and a P2P receive (at the
+  manifest) call `loadRegionsOrThrow()` first, so they fail before the first tile. A P2P receive that
+  failed stays failed when the sender's `done:` arrives. `deleteRegion` takes the region off the list
+  before it deletes the files, and throws `RegionDeleteError.filesNotDeleted` if a file cannot be deleted.
+  `deleteRegions(at:)` resolves its offsets first. watchOS: `WatchConnectivityReceiver` publishes
+  `regionListError` (read) and `regionSaveError` (write), shown as "Region list problem" in the Regions
+  tab. While the list is unreadable, a region from the iPhone is not added to the stored list (its file
+  stays in `regions/`; the tab may still show its name from the phone's application context) and the watch
+  does not ask the iPhone for one. The iPhone answers a tile request with `"error"` when its own list is
+  unreadable, and the watch then stops waiting. Tests: `RegionStorageTests` (the store takes its folder in
+  `init(documentsDirectory:)`) and `PeerTransferServiceTests`. Follow-up: #130 (no way out of an unreadable
+  list, unlisted files after a failed save, the maps do not report it), #132 (failures that are only
+  printed), #133 (no tests for the watch's receiver).
 - **Android cloud-drive sync** (`service/sync/`) covers planned routes, saved routes (track Base64) and
   waypoints (photo and thumbnail Base64), one `SyncChannel` per type. `SyncStateStore`
   (`data/sync/`) keeps this device's last-sync time and the deletions not yet in the manifest. The
@@ -247,7 +254,7 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
 
 | Gate | Command (see `.claude/skills/nextsession/SKILL.md`) | Result |
 |---|---|---|
-| iOS tests (`OpenHikerTests`) | `xcodebuild test … -scheme OpenHiker` on `iPhone 17,OS=27.0` | **160/160 pass** (2026-12-25) |
+| iOS tests (`OpenHikerTests`) | `xcodebuild test … -scheme OpenHiker` on `iPhone 17,OS=27.0` | **172/172 pass** (2026-12-25) |
 | watchOS build | `… -scheme 'OpenHiker Watch App'` on `Apple Watch Ultra 3 (49mm),OS=26.5` | builds |
 | macOS build | `… -scheme 'OpenHiker macOS' -destination 'platform=macOS'` | builds |
 | Android tests | `cd OpenHikerAndroid && ./gradlew test --continue` | all pass (`:core` 354/354, `:app` 308/308 per variant; 2026-12-25) |
@@ -315,6 +322,11 @@ and WeatherKit framework build files kept Xcode-generated IDs (`6F81…`), not t
   `PlannedRouteRepository` and `SyncStateStore` rename without a sync.
 - #130: Apple: an unreadable region list has no way out (rebuild it from the region files, as #126), a
   failed save leaves an unlisted `.mbtiles` file, and the maps do not report the unreadable list (as #128).
+- #132: Apple: failures that are only printed in the watch's receive handlers (a received region or
+  routing database that cannot be stored), `RegionStorage` (`try?` on the folder, the file size and the
+  UUID) and `WatchConnectivityManager` ("MBTiles file not found"); the watch offers Rename on regions it
+  does not store.
+- #133: watchOS: `WatchConnectivityReceiver`'s region list handling has no tests (no watchOS test target).
 - #23: Android service and ViewModel test coverage. Pattern for a ViewModel whose collaborators need a
   Context: an `internal` constructor that takes their flows and functions, and an `@Inject` constructor
   that passes them in (`SyncStatusViewModel`, tested in `SyncStatusViewModelTest`). Register test
@@ -322,8 +334,9 @@ and WeatherKit framework build files kept Xcode-generated IDs (`6F81…`), not t
   or IO work that resumes on Main fails a later test.
 - #71: Android `WaypointDatabase.MIGRATION_1_2` has no `MigrationTestHelper` test (needs `room-testing`).
 - #82: Apple planned-route `try?` save/delete, and watch-requested transfers that skip routes silently.
-  Also: the watch is never told that a requested download failed (`isTileRequestPending` stays set), and
-  failed file moves in the watch's receive handlers are only printed.
+  Also: the watch is told only when the iPhone cannot read its region list (it then stops waiting, without
+  showing why); a download that fails later leaves `isTileRequestPending` set. Failed file moves in the
+  watch's receive handlers are only printed (#132).
 - #90: Apple iCloud records that cannot be read never heal, and a failed local write during a pull hides
   them.
 - #98: Apple iCloud force-pushes every record on each sync while a subscription or record type is missing

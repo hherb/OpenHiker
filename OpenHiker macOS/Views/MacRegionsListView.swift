@@ -50,7 +50,7 @@ struct MacRegionsListView: View {
     /// Whether the rename alert is displayed.
     @State private var showRenameAlert = false
 
-    /// Why the last rename or delete failed, shown in an alert; `nil` when none failed.
+    /// Why the last rename or delete failed, shown in an alert; `nil` when no alert is due.
     @State private var regionError: String?
 
     var body: some View {
@@ -167,7 +167,7 @@ struct MacRegionsListView: View {
             Text("Enter a new name for this region.")
         }
         .alert(
-            "Could Not Change Region",
+            "Region Problem",
             isPresented: Binding(
                 get: { regionError != nil },
                 set: { if !$0 { regionError = nil } }

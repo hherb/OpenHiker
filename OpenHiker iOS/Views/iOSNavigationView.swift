@@ -546,7 +546,7 @@ struct iOSNavigationView: View {
 
         downloadTask = Task {
             do {
-                // A region list that cannot be read could not list the download (#125)
+                // Fail before downloading: a region cannot be added to a list that cannot be read (#125)
                 try regionStorage.loadRegionsOrThrow()
 
                 var totalTiles = 0

@@ -27,11 +27,12 @@ enum RegionListError: LocalizedError, Equatable {
     /// The list could not be written. The value is the reason.
     case unwritable(String)
 
-    /// What an unreadable list means for the user. Shown under the read error where the
-    /// regions are listed.
+    /// What an unreadable list means for the user. Shown under the read error in the iOS
+    /// and macOS region lists.
     static let unreadableAdvice = "The map files are still on this device. "
         + "Until the list can be read, regions cannot be added, renamed or deleted."
 
+    /// The message shown to the user: what failed, then the reason.
     var errorDescription: String? {
         switch self {
         case .unreadable(let reason):
@@ -56,15 +57,19 @@ enum RegionListFile {
     private static let jsonWhitespace: Set<UInt8> = [0x20, 0x09, 0x0A, 0x0D]
 
     /// Makes ``update(at:_:)`` one step at a time, so two threads that change the list at
-    /// once cannot each read the old list and then lose the other's change.
+    /// once cannot each read the old list and then lose the other's change. One lock for
+    /// the whole process, whatever the file.
+    ///
+    /// Reads take no lock: the write is an atomic rename, so a reader sees the old list or
+    /// the new one.
     private static let lock = NSLock()
 
     /// Reads the list.
     ///
     /// - Parameter url: The list file.
     /// - Returns: The stored items. Empty when the file is missing, or when it is blank: a
-    ///   blank file holds no regions to lose, and versions before #125 wrote the file in
-    ///   place, so a crash in the middle of a write could leave it empty.
+    ///   blank file holds no regions to lose, and older versions of the app wrote the file
+    ///   in place (not atomically), so a crash in the middle of a write could leave it empty.
     /// - Throws: ``RegionListError/unreadable(_:)`` when the file exists but cannot be read
     ///   or decoded. The reason is logged too.
     static func load<Item: Decodable>(from url: URL) throws -> [Item] {
@@ -85,11 +90,14 @@ enum RegionListFile {
     /// Writes the list to a temporary file and renames it over the old one (`.atomic`), so
     /// a failed write never destroys the stored list.
     ///
+    /// Private, because it does not read the stored list first: every change goes through
+    /// ``update(at:_:)``, which refuses an unreadable list.
+    ///
     /// - Parameters:
     ///   - items: The regions to store.
     ///   - url: The list file.
     /// - Throws: ``RegionListError/unwritable(_:)``. The reason is logged too.
-    static func save<Item: Encodable>(_ items: [Item], to url: URL) throws {
+    private static func save<Item: Encodable>(_ items: [Item], to url: URL) throws {
         do {
             try JSONEncoder().encode(items).write(to: url, options: .atomic)
         } catch {
@@ -98,11 +106,12 @@ enum RegionListFile {
         }
     }
 
-    /// Reads the list, applies `change` and writes the result.
+    /// Reads the list, applies `change` and writes the result, all under ``lock``.
     ///
     /// - Parameters:
     ///   - url: The list file.
-    ///   - change: Edits the stored items in place.
+    ///   - change: Edits the stored items in place. It must not call `update` itself: the
+    ///     lock is not recursive.
     /// - Returns: The list as written.
     /// - Throws: ``RegionListError``. The file is then left as it was, so an unreadable
     ///   list is never replaced.

@@ -17,12 +17,27 @@
 
 import Foundation
 
-/// Manages persistent storage of downloaded map regions on iOS.
+/// Why a region's files could not be deleted. The message is shown to the user as it is.
+enum RegionDeleteError: LocalizedError {
+    /// The region is off the list, but one of its files could not be deleted. The values
+    /// are the region's name and the reason.
+    case filesNotDeleted(regionName: String, reason: String)
+
+    /// The message shown to the user: what was done, what was not, and the reason.
+    var errorDescription: String? {
+        switch self {
+        case .filesNotDeleted(let regionName, let reason):
+            return "\"\(regionName)\" was removed from the list, but its map files could not be deleted: \(reason)"
+        }
+    }
+}
+
+/// Manages persistent storage of downloaded map regions on iOS and macOS.
 ///
-/// This singleton handles saving, loading, and deleting ``Region`` objects and their
-/// associated MBTiles database files. Region metadata is persisted as a JSON array
-/// in the app's Documents directory, while tile data is stored as individual `.mbtiles`
-/// files in a `regions/` subdirectory.
+/// It handles saving, loading, and deleting ``Region`` objects and their associated
+/// MBTiles database files. Region metadata is persisted as a JSON array in the app's
+/// Documents directory, while tile data is stored as individual `.mbtiles` files in a
+/// `regions/` subdirectory. The app uses ``shared``; tests create their own instance.
 ///
 /// ## Storage layout
 /// ```
@@ -30,18 +45,23 @@ import Foundation
 ///   regions_metadata.json       ← JSON array of Region objects
 ///   regions/
 ///     <uuid>.mbtiles            ← SQLite MBTiles databases (one per region)
+///     <uuid>.routing.db         ← routing graph (only for regions with routing data)
 /// ```
 class RegionStorage: ObservableObject {
-    /// Shared singleton instance used throughout the iOS app.
-    static let shared = RegionStorage()
+    /// Shared singleton instance used throughout the iOS and macOS apps.
+    static let shared = RegionStorage(
+        documentsDirectory: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+    )
 
     /// All currently saved regions, sorted by creation date (newest first).
-    @Published var regions: [Region] = []
+    @Published private(set) var regions: [Region] = []
 
-    /// Why the region list could not be read; `nil` when the last read worked (#125).
+    /// Why the region list could not be read (#125). Set by the last read that failed;
+    /// cleared by the next read or change that reads the list.
     ///
-    /// While it is set, ``regions`` may be out of date and every change throws, so the
-    /// unreadable list is never written over. The region lists show it.
+    /// While the file stays unreadable, ``regions`` may be out of date and every change
+    /// throws, because each change reads the file again first. That is why an unreadable
+    /// list is never written over. The region lists show it.
     @Published private(set) var loadError: String?
 
     private let fileManager = FileManager.default
@@ -62,6 +82,11 @@ class RegionStorage: ObservableObject {
     /// Runs `work` on the main thread, at once when already there. The published
     /// properties change only here, to avoid SwiftUI's "Publishing changes from
     /// background threads" warnings.
+    ///
+    /// Off the main thread the work is queued, so ``regions`` and ``loadError`` are not
+    /// yet updated when the caller returns.
+    ///
+    /// - Parameter work: The change to the published properties.
     private func onMain(_ work: @escaping () -> Void) {
         if Thread.isMainThread {
             work()
@@ -70,7 +95,10 @@ class RegionStorage: ObservableObject {
         }
     }
 
-    /// Publishes a list that was read or written successfully, newest region first.
+    /// Publishes a list that was read or written successfully, newest region first, and
+    /// clears ``loadError``.
+    ///
+    /// - Parameter list: The regions as stored, in any order.
     private func publish(_ list: [Region]) {
         let sorted = list.sorted { $0.createdAt > $1.createdAt }
         onMain {
@@ -81,11 +109,10 @@ class RegionStorage: ObservableObject {
 
     /// Creates the regions directory if needed and loads existing region metadata.
     ///
-    /// The app uses ``shared``. Tests pass a temporary directory.
+    /// The app uses ``shared``, on its Documents directory. Tests pass a temporary one.
     ///
     /// - Parameter documentsDirectory: Where the metadata file and `regions/` live.
-    ///   Defaults to the app's Documents directory.
-    init(documentsDirectory: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!) {
+    init(documentsDirectory: URL) {
         self.documentsDirectory = documentsDirectory
         ensureDirectoriesExist()
         loadRegions()
@@ -110,7 +137,8 @@ class RegionStorage: ObservableObject {
 
     /// Loads the regions as ``loadRegions()`` does, and throws when the list cannot be read.
     ///
-    /// A download calls this first, so it fails before it fetches a tile it could not list.
+    /// A download calls this first, so it fails before fetching tiles for a region it
+    /// could not add to the list.
     ///
     /// - Throws: ``RegionListError/unreadable(_:)``, also published in ``loadError``.
     func loadRegionsOrThrow() throws {
@@ -135,6 +163,9 @@ class RegionStorage: ObservableObject {
         } catch {
             if case RegionListError.unreadable = error {
                 onMain { self.loadError = error.localizedDescription }
+            } else {
+                // A write that failed came after a read that worked, so the list is readable
+                onMain { self.loadError = nil }
             }
             throw error
         }
@@ -157,19 +188,51 @@ class RegionStorage: ObservableObject {
 
     /// Renames a region and persists the change to disk.
     ///
-    /// Creates a copy of the region with the new name and saves it,
-    /// replacing the existing entry. The caller should also trigger
-    /// ``WatchConnectivityManager/sendAvailableRegions()`` to push
-    /// the updated name to the watch.
+    /// Only the name of the stored region changes: `region` may be an older copy (the one
+    /// the rename alert opened with), and saving all of it would undo a change made since.
+    /// A region that is no longer on the list is left alone. The caller should also trigger
+    /// ``WatchConnectivityManager/sendAvailableRegions()`` to push the updated name to the
+    /// watch.
     ///
     /// - Parameters:
     ///   - region: The region to rename.
     ///   - newName: The new name for the region.
     /// - Throws: As ``saveRegion(_:)``.
     func renameRegion(_ region: Region, to newName: String) throws {
-        var updatedRegion = region
-        updatedRegion.name = newName
-        try saveRegion(updatedRegion)
+        try updateList { all in
+            guard let index = all.firstIndex(where: { $0.id == region.id }) else { return }
+            all[index].name = newName
+        }
+    }
+
+    /// Marks a listed region as having routing data.
+    ///
+    /// Only that flag changes on the stored region. A routing build takes minutes, and
+    /// the copy of the region it started with may be out of date by the end: saving that
+    /// copy would undo a rename, or list a deleted region again without its map file.
+    ///
+    /// - Parameter regionId: The region whose routing database was built.
+    /// - Returns: The stored region with the flag set, or `nil` when the region is no
+    ///   longer on the list.
+    /// - Throws: As ``saveRegion(_:)``.
+    func markRoutingDataBuilt(for regionId: UUID) throws -> Region? {
+        var marked: Region?
+        try updateList { all in
+            guard let index = all.firstIndex(where: { $0.id == regionId }) else { return }
+            let stored = all[index]
+            all[index] = Region(
+                id: stored.id,
+                name: stored.name,
+                boundingBox: stored.boundingBox,
+                zoomLevels: stored.zoomLevels,
+                createdAt: stored.createdAt,
+                tileCount: stored.tileCount,
+                fileSizeBytes: stored.fileSizeBytes,
+                hasRoutingData: true
+            )
+            marked = all[index]
+        }
+        return marked
     }
 
     /// Deletes a region and its associated MBTiles and routing files from disk.
@@ -178,8 +241,9 @@ class RegionStorage: ObservableObject {
     /// listed region without its map would be worse than a file that nothing lists.
     ///
     /// - Parameter region: The ``Region`` to delete.
-    /// - Throws: As ``saveRegion(_:)``; the region's files are then kept. Or the file
-    ///   system's error when the region is off the list but a file could not be deleted.
+    /// - Throws: As ``saveRegion(_:)``; the region's files are then kept. Or
+    ///   ``RegionDeleteError/filesNotDeleted(regionName:reason:)`` when the region is off
+    ///   the list but a file could not be deleted.
     func deleteRegion(_ region: Region) throws {
         try updateList { all in
             all.removeAll { $0.id == region.id }
@@ -189,7 +253,8 @@ class RegionStorage: ObservableObject {
             regionsDirectory.appendingPathComponent(region.mbtilesFilename),
             regionsDirectory.appendingPathComponent(region.routingDbFilename)
         ]
-        // The routing database is optional, so a missing file is not a failure.
+        // A file that is not there needs no deleting: the routing database is optional
+        // and the map file may already be gone.
         var firstFailure: Error?
         for url in files where fileManager.fileExists(atPath: url.path) {
             do {
@@ -199,7 +264,12 @@ class RegionStorage: ObservableObject {
                 firstFailure = firstFailure ?? error
             }
         }
-        if let firstFailure { throw firstFailure }
+        if let firstFailure {
+            throw RegionDeleteError.filesNotDeleted(
+                regionName: region.name,
+                reason: firstFailure.localizedDescription
+            )
+        }
     }
 
     /// Deletes regions at the specified index offsets from the ``regions`` array.
@@ -207,12 +277,20 @@ class RegionStorage: ObservableObject {
     /// Convenience method for SwiftUI's `onDelete` modifier.
     ///
     /// - Parameter offsets: The index set of regions to delete.
-    /// - Throws: As ``deleteRegion(_:)``, at the first region that cannot be deleted.
+    /// - Throws: As ``deleteRegion(_:)``. A list that cannot be changed stops at once. A
+    ///   region whose files could not be deleted does not stop the others; the first such
+    ///   failure is thrown at the end.
     func deleteRegions(at offsets: IndexSet) throws {
+        var firstFileFailure: RegionDeleteError?
         // Taken before the first delete: each delete shifts the indices of `regions`.
         for region in offsets.map({ regions[$0] }) {
-            try deleteRegion(region)
+            do {
+                try deleteRegion(region)
+            } catch let error as RegionDeleteError {
+                firstFileFailure = firstFileFailure ?? error
+            }
         }
+        if let firstFileFailure { throw firstFileFailure }
     }
 
     /// Returns the file URL for a region's MBTiles database.

@@ -65,7 +65,7 @@ struct RegionSelectorView: View {
     /// The current download progress, updated during active downloads.
     @State private var downloadProgress: RegionDownloadProgress?
 
-    /// Any error that occurred during the most recent download attempt.
+    /// Why the most recent download failed, shown in an alert; `nil` when no alert is due.
     @State private var downloadError: Error?
 
     /// The minimum zoom level for tile downloads.
@@ -394,6 +394,17 @@ struct RegionSelectorView: View {
             } message: {
                 Text(waypointErrorMessage)
             }
+            .alert(
+                "Download Failed",
+                isPresented: Binding(
+                    get: { downloadError != nil },
+                    set: { if !$0 { downloadError = nil } }
+                )
+            ) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(downloadError?.localizedDescription ?? "")
+            }
             .sheet(isPresented: $showSearchSheet) {
                 LocationSearchSheet(
                     searchCompleter: searchCompleter,
@@ -635,7 +646,7 @@ struct RegionSelectorView: View {
 
         Task {
             do {
-                // A region list that cannot be read could not list the download (#125)
+                // Fail before downloading: a region cannot be added to a list that cannot be read (#125)
                 try regionStorage.loadRegionsOrThrow()
 
                 var totalTiles = 0
@@ -679,6 +690,7 @@ struct RegionSelectorView: View {
             } catch {
                 await MainActor.run {
                     isDownloading = false
+                    downloadProgress = nil
                     downloadError = error
                     print("Download failed: \(error.localizedDescription)")
                 }

@@ -145,6 +145,13 @@ class PeerTransferService: NSObject, ObservableObject, @unchecked Sendable {
     /// Temporary storage for received manifest data (iOS side).
     private var receivedManifest: Region?
 
+    /// Why the transfer being received has failed; `nil` while it is going well.
+    ///
+    /// The sender does not know and keeps sending. While this is set, the resources that
+    /// follow are dropped and `done:` ends as failed, not completed. The next `manifest:`
+    /// clears it.
+    private var receiveFailure: String?
+
     /// Whether an invitation is currently pending (prevents duplicate invitations).
     private var isInviting = false
 
@@ -275,6 +282,7 @@ class PeerTransferService: NSObject, ObservableObject, @unchecked Sendable {
 
         currentRole = .receiver
         discoveredPeers = []
+        receiveFailure = nil
         transferState = .waitingForPeer
         progress = 0
         isInviting = false
@@ -592,6 +600,8 @@ extension PeerTransferService: MCSessionDelegate {
         with transferProgress: Progress
     ) {
         DispatchQueue.main.async {
+            // The transfer has failed: keep showing why, not the sender's progress
+            guard self.receiveFailure == nil || resourceName.hasPrefix("manifest:") else { return }
             if resourceName.hasPrefix("manifest:") {
                 self.transferState = .sendingManifest
             } else if resourceName.hasPrefix("mbtiles:") {
@@ -628,12 +638,12 @@ extension PeerTransferService: MCSessionDelegate {
     ) {
         DispatchQueue.main.async {
             if let error = error {
-                self.transferState = .failed(error.localizedDescription)
+                self.failReceive(error.localizedDescription)
                 return
             }
 
             guard let localURL = localURL else {
-                self.transferState = .failed("No file received")
+                self.failReceive("No file received")
                 return
             }
 
@@ -641,12 +651,24 @@ extension PeerTransferService: MCSessionDelegate {
         }
     }
 
+    /// Marks the transfer being received as failed, for the rest of that transfer.
+    ///
+    /// - Parameter message: Why it failed, shown to the user.
+    private func failReceive(_ message: String) {
+        receiveFailure = message
+        transferState = .failed(message)
+    }
+
     /// Processes a received resource file based on its name prefix.
+    ///
+    /// Once a resource has failed, the rest of the transfer is dropped and `done:` leaves
+    /// the state at failed: the region is not listed, so "completed" would be false.
+    /// Internal, not private, so the tests can call it.
     ///
     /// - Parameters:
     ///   - name: The resource name (e.g., `"manifest:<uuid>"`, `"mbtiles:<uuid>"`).
     ///   - localURL: The temporary file URL where the resource was saved.
-    private func handleReceivedResource(name: String, at localURL: URL) {
+    func handleReceivedResource(name: String, at localURL: URL) {
         // Guarantee the received temp file is removed on every exit path. For the
         // mbtiles/routing cases this is a no-op on success (moveItem already
         // consumed it) but reclaims the file on the early-return guard failures and
@@ -655,12 +677,24 @@ extension PeerTransferService: MCSessionDelegate {
 
         let components = name.split(separator: ":", maxSplits: 1)
         guard components.count == 2 else {
-            transferState = .failed("Invalid resource name: \(name)")
+            failReceive("Invalid resource name: \(name)")
             return
         }
 
         let prefix = String(components[0])
         let uuidString = String(components[1])
+
+        if prefix == "manifest" {
+            // A manifest starts a new transfer
+            receiveFailure = nil
+        } else if let receiveFailure {
+            print("PeerTransferService: Dropped '\(prefix)' after a failed transfer: \(receiveFailure)")
+            transferState = .failed(receiveFailure)
+            if prefix == "done" {
+                receivedManifest = nil
+            }
+            return
+        }
 
         switch prefix {
         case "manifest":
@@ -670,12 +704,20 @@ extension PeerTransferService: MCSessionDelegate {
                 receivedManifest = region
                 print("PeerTransferService: Received manifest for '\(region.name)'")
             } catch {
-                transferState = .failed("Failed to decode manifest: \(error.localizedDescription)")
+                failReceive("Failed to decode manifest: \(error.localizedDescription)")
+                return
+            }
+            do {
+                // Fail before the map file arrives: a region cannot be added to a list
+                // that cannot be read (#125)
+                try RegionStorage.shared.loadRegionsOrThrow()
+            } catch {
+                failReceive(error.localizedDescription)
             }
 
         case "mbtiles":
             guard let region = receivedManifest, region.id.uuidString == uuidString else {
-                transferState = .failed("Received MBTiles without matching manifest")
+                failReceive("Received MBTiles without matching manifest")
                 return
             }
             let destURL = RegionStorage.shared.mbtilesURL(for: region)
@@ -689,12 +731,12 @@ extension PeerTransferService: MCSessionDelegate {
                 // Save region metadata now so the region is available even if routes follow
                 try RegionStorage.shared.saveRegion(region)
             } catch {
-                transferState = .failed("Failed to save MBTiles: \(error.localizedDescription)")
+                failReceive("Failed to save MBTiles: \(error.localizedDescription)")
             }
 
         case "routing":
             guard let region = receivedManifest, region.id.uuidString == uuidString else {
-                transferState = .failed("Received routing DB without matching manifest")
+                failReceive("Received routing DB without matching manifest")
                 return
             }
             let destURL = RegionStorage.shared.routingDbURL(for: region)
@@ -707,7 +749,7 @@ extension PeerTransferService: MCSessionDelegate {
                 try RegionStorage.shared.saveRegion(region)
                 print("PeerTransferService: Saved routing DB for '\(region.name)'")
             } catch {
-                transferState = .failed("Failed to save routing DB: \(error.localizedDescription)")
+                failReceive("Failed to save routing DB: \(error.localizedDescription)")
             }
 
         case "savedroutes":

@@ -185,6 +185,7 @@
 		1D0000010000000000000006 /* CloudSyncManagerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D0000010000000000000006 /* CloudSyncManagerTests.swift */; };
 		1D0000010000000000000007 /* CloudKitStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D0000010000000000000007 /* CloudKitStoreTests.swift */; };
 		1D0000010000000000000008 /* RegionStorageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D0000010000000000000008 /* RegionStorageTests.swift */; };
+		1D0000010000000000000009 /* PeerTransferServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D0000010000000000000009 /* PeerTransferServiceTests.swift */; };
 		6F81B2D52F3F76EF00218D95 /* HealthKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F10000010000000000000001 /* HealthKit.framework */; };
 		6F81B2D82F3F76F100218D95 /* WeatherKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F10000010000000000000002 /* WeatherKit.framework */; };
 /* End PBXBuildFile section */
@@ -339,6 +340,7 @@
 		2D0000010000000000000006 /* CloudSyncManagerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSyncManagerTests.swift; sourceTree = "<group>"; };
 		2D0000010000000000000007 /* CloudKitStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudKitStoreTests.swift; sourceTree = "<group>"; };
 		2D0000010000000000000008 /* RegionStorageTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RegionStorageTests.swift; sourceTree = "<group>"; };
+		2D0000010000000000000009 /* PeerTransferServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeerTransferServiceTests.swift; sourceTree = "<group>"; };
 		3A0000010000000000000001 /* OpenHiker.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OpenHiker.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		3B0000010000000000000001 /* OpenHiker Watch App.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "OpenHiker Watch App.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		3C0000010000000000000001 /* OpenHiker macOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "OpenHiker macOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -682,6 +684,7 @@
 				2D0000010000000000000006 /* CloudSyncManagerTests.swift */,
 				2D0000010000000000000007 /* CloudKitStoreTests.swift */,
 				2D0000010000000000000008 /* RegionStorageTests.swift */,
+				2D0000010000000000000009 /* PeerTransferServiceTests.swift */,
 			);
 			path = OpenHikerTests;
 			sourceTree = "<group>";
@@ -1041,6 +1044,7 @@
 				1D0000010000000000000006 /* CloudSyncManagerTests.swift in Sources */,
 				1D0000010000000000000007 /* CloudKitStoreTests.swift in Sources */,
 				1D0000010000000000000008 /* RegionStorageTests.swift in Sources */,
+				1D0000010000000000000009 /* PeerTransferServiceTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

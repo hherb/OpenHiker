@@ -535,7 +535,8 @@ struct PlannedRoutesListView: View {
     /// A sheet for picking which downloaded region to plan a route in.
     ///
     /// Handles three cases:
-    /// - **No regions at all**: guides the user to download a region first.
+    /// - **No regions at all**: guides the user to download a region first, or says why
+    ///   the region list cannot be read.
     /// - **Regions without routing data**: shows them as disabled with an explanation.
     /// - **Routable regions**: lists them for selection, opening ``RoutePlanningView``.
     private var regionPickerSheet: some View {
@@ -703,7 +704,7 @@ struct RegionsListView: View {
     /// Whether the rename alert is displayed.
     @State private var showRenameAlert = false
 
-    /// Why the last rename or delete failed, shown in an alert; `nil` when none failed.
+    /// Why the last rename or delete failed, shown in an alert; `nil` when no alert is due.
     @State private var regionError: String?
 
     var body: some View {
@@ -822,7 +823,7 @@ struct RegionsListView: View {
             Text("Enter a new name for this region.")
         }
         .alert(
-            "Could Not Change Region",
+            "Region Problem",
             isPresented: Binding(
                 get: { regionError != nil },
                 set: { if !$0 { regionError = nil } }

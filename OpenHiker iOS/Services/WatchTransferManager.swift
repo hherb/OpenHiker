@@ -559,8 +559,7 @@ extension WatchConnectivityManager: WCSessionDelegate {
             case "requestRegionForLocation":
                 handleRegionForLocationRequest(message, replyHandler: replyHandler)
             case "requestTilesForLocation":
-                replyHandler(["status": "downloading"])
-                handleTileRequest(message)
+                replyAndDownloadTiles(message, replyHandler: replyHandler)
             default:
                 replyHandler(["status": "unknown_action"])
             }
@@ -601,8 +600,7 @@ extension WatchConnectivityManager: WCSessionDelegate {
             guard FileManager.default.fileExists(atPath: mbtilesURL.path) else {
                 // MBTiles file missing on disk — fall back to tile download
                 print("Region \(bestRegion.name) matches but MBTiles file missing, falling back to tile download")
-                replyHandler(["status": "downloading"])
-                handleTileRequest(message)
+                replyAndDownloadTiles(message, replyHandler: replyHandler)
                 return
             }
 
@@ -612,9 +610,29 @@ extension WatchConnectivityManager: WCSessionDelegate {
         } else {
             // No existing region covers this location — fall back to on-demand tile download
             print("No existing region covers (\(lat), \(lon)), falling back to tile download")
-            replyHandler(["status": "downloading"])
-            handleTileRequest(message)
+            replyAndDownloadTiles(message, replyHandler: replyHandler)
         }
+    }
+
+    /// Answers a watch request that needs new tiles, then starts the download.
+    ///
+    /// The download would have to be added to the region list, so a list that cannot be
+    /// read is answered with `"error"` and the reason. The watch then stops waiting for
+    /// tiles that will not come. Otherwise the answer is `"downloading"`.
+    ///
+    /// - Parameters:
+    ///   - message: The message dictionary containing `lat`, `lon`, and `radiusKm`.
+    ///   - replyHandler: The reply handler to inform the watch of the result.
+    private func replyAndDownloadTiles(_ message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void) {
+        do {
+            try RegionStorage.shared.loadRegionsOrThrow()
+        } catch {
+            print("Watch tile request refused: \(error.localizedDescription)")
+            replyHandler(["status": "error", "reason": error.localizedDescription])
+            return
+        }
+        replyHandler(["status": "downloading"])
+        handleTileRequest(message)
     }
 
     // MARK: - On-Demand Tile Request
@@ -628,6 +646,9 @@ extension WatchConnectivityManager: WCSessionDelegate {
     /// region, and transfers it to the watch. After tiles are transferred,
     /// kicks off a background task to build routing data and transfer it
     /// separately.
+    ///
+    /// A download that fails, or whose region cannot be added to the region list, is
+    /// logged; the watch is not told (#82).
     ///
     /// - Parameter message: The message dictionary containing `lat`, `lon`, and `radiusKm`.
     private func handleTileRequest(_ message: [String: Any]) {
@@ -677,7 +698,7 @@ extension WatchConnectivityManager: WCSessionDelegate {
 
         Task {
             do {
-                // A region list that cannot be read could not list the download (#125)
+                // Fail before downloading: a region cannot be added to a list that cannot be read (#125)
                 try storage.loadRegionsOrThrow()
 
                 let downloader = TileDownloader()
@@ -721,7 +742,9 @@ extension WatchConnectivityManager: WCSessionDelegate {
     ///
     /// If the build fails, the error is logged but the region remains functional
     /// with map tiles only (non-fatal). This matches the error-handling convention
-    /// used in ``iOSNavigationView`` and ``RegionSelectorView``.
+    /// used in ``iOSNavigationView`` and ``RegionSelectorView``. The same happens if the
+    /// region list cannot be saved, or if the region was deleted during the build: the
+    /// built routing database is deleted.
     ///
     /// - Parameters:
     ///   - boundingBox: The geographic area for trail data and routing.
@@ -763,18 +786,13 @@ extension WatchConnectivityManager: WCSessionDelegate {
 
             print("Routing graph built successfully: \(routingDbURL.path)")
 
-            // Step 3: Update region metadata to reflect routing data availability
-            let updatedRegion = Region(
-                id: region.id,
-                name: region.name,
-                boundingBox: region.boundingBox,
-                zoomLevels: region.zoomLevels,
-                createdAt: region.createdAt,
-                tileCount: region.tileCount,
-                fileSizeBytes: region.fileSizeBytes,
-                hasRoutingData: true
-            )
-            try storage.saveRegion(updatedRegion)
+            // Step 3: Update region metadata to reflect routing data availability. The
+            // stored region is changed, not the copy from before the build.
+            guard let updatedRegion = try storage.markRoutingDataBuilt(for: region.id) else {
+                print("Region \(region.name) was deleted during the routing build, discarding its routing data")
+                try? FileManager.default.removeItem(at: routingDbURL)
+                return
+            }
 
             // Step 4: Transfer routing database to watch
             let metadata = storage.metadata(for: updatedRegion)

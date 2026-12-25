@@ -52,9 +52,9 @@ The region appears in the **Downloaded** section. You can:
 - Rename or delete it
 
 If the Mac cannot read its list of downloaded regions, an orange banner above the list says so. The map
-files are still on the Mac, but until the list can be read, regions cannot be downloaded, received, renamed
-or deleted: the app never writes a new list over one it could not read. A rename or delete that fails shows
-the reason in an alert.
+files are still on the Mac, but until the list can be read, regions cannot be downloaded, renamed or
+deleted: the app never writes a new list over one it could not read. A rename or delete that fails shows the
+reason in an alert.
 
 ## Position Persistence
 
