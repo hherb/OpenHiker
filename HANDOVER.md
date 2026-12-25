@@ -18,28 +18,31 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
   sync, the native macOS app). Since then: P2P sharing, mapless trail display, on-demand tile requests from the
   watch, periodic route sync, and a watchOS toolbar below the map.
 - **Android:** phases 1–5 merged (PRs #14, #20, #26, #33, #34). MapLibre offline maps, A* routing, navigation,
-  history, waypoints, export, community routes, cloud-drive sync, settings. Last Android change:
-  2026-12-25 (region list, #123).
+  history, waypoints, export, community routes, cloud-drive sync, settings. Last Android change: 2026-12-25 (a
+  cancel during a download's final save, #129).
 - **Android tiles** (PRs #118, #119). A region download fetches up to 18 tiles at once (6 per host, a new
   request at most every 50 ms; `mapConcurrently`) and writes them in batches of 150, one transaction per
   batch. Browsing and downloading load tiles through one lookup: a downloaded region of the same map source
   (`RegionTileLookup`), then a 250 MB disk cache (tiles kept 30 days), then the network
-  (`LocalTileInterceptor`, `buildTileClient` in `NetworkModule`). The online maps reload their tiles when
-  the network returns. A tile that fails every attempt is counted, and the user is told how many are
-  missing. Details, emulator checks and open points: `docs/TODO/Android/shared-tile-lookup.md`. iOS and
-  macOS are not started (see `ROADMAP.md`).
+  (`LocalTileInterceptor`, `buildTileClient` in `NetworkModule`). The online maps reload their tiles when the
+  network returns. A tile that fails every attempt is counted, and the user is told how many are missing. The
+  last step of a download, adding the region to the list and reporting it complete, cannot be cancelled
+  (`listFinishedRegion`, #129): the save used to throw when a cancel arrived while it wrote, and the download
+  then deleted the files of a region that was already on the list. A cancel before that step still removes the
+  files. Details, emulator checks and open points: `docs/TODO/Android/shared-tile-lookup.md`. iOS and macOS
+  are not started (see `ROADMAP.md`).
 - **Android region list** (#123). `RegionRepository` reads `regions_metadata.json` on first use, whichever
   call comes first: `loadAll`, a change, or the tile lookup's blocking `regionsForTileLookup`. So a save after
   process death no longer writes a list that holds only the new region, and the first tile requests of a
   session find the regions. A list that cannot be read is never written over: `save`, `rename` and `delete`
   throw, the Regions tab shows `loadError` in a red card (and hides the empty state), the route planner's
   region dropdown shows it in place of "No regions downloaded", and a download fails before it fetches a tile.
-  The list is written to a temp file that is synced and then renamed over the old one, and the in-memory list
-  changes only after the write. A blank file reads as an empty list. The route planner loads the list too,
-  since it can be the first screen after Android restores the app. Follow-ups: #126 (an unparseable list has
-  no way out except clearing the app's data), #128 (the map does not report an unreadable list; the error card
-  cannot be retried or dismissed), #129 (a download cancelled during its final save; unsynced renames in two
-  other stores).
+  The list is written with `writeTextAtomically` (`util/AtomicFileWrite.kt`: a temp file that is synced and
+  then renamed over the old one; `PlannedRouteRepository.save` and `SyncStateStore` use it too, #129), and the
+  in-memory list changes only after the write. A blank file reads as an empty list. The route planner loads
+  the list too, since it can be the first screen after Android restores the app. Follow-ups: #126 (an
+  unparseable list has no way out except clearing the app's data), #128 (the map does not report an unreadable
+  list; the error card cannot be retried or dismissed).
 - **Apple region list** (#125, same rule as Android #123). `RegionListFile` (`Shared/Storage/`) reads and
   writes `regions_metadata.json` on all three platforms. A missing or blank file is an empty list; a file
   that cannot be read or decoded throws `RegionListError.unreadable` and is never written over. `update`
@@ -87,9 +90,9 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
   folder again" error clears), and clears the errors when sync is turned off. An outcome that cannot be saved
   still reaches the banner.
 - **Android `PlannedRouteRepository.save` and `delete` throw** on a failed write or delete and then leave the
-  in-memory list unchanged, as Apple's `PlannedRouteStore` does. `save` writes a temp file and renames it, so
-  a failed write keeps the old copy. Callers show the error; the route detail screen closes only after a
-  successful delete; the sync engine counts the item as failed (#68).
+  in-memory list unchanged, as Apple's `PlannedRouteStore` does. `save` writes a synced temp file and renames
+  it, so a failed write keeps the old copy. Callers show the error; the route detail screen closes only after
+  a successful delete; the sync engine counts the item as failed (#68).
 - **Android planned-route reads** tell "missing" from "broken" (#74). `getById` returns null only for a
   missing file and throws `IOException` for an unreadable one. `loadAll` throws if the directory cannot be
   created or listed (the list is then left unchanged, so sync never treats every route as missing). It
@@ -242,12 +245,13 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
 - **Waypoint categories** are stored as the shared raw value (`waterSource`) on all platforms. Android's
   Room DB v2 migrates v1 rows that held the enum name. Read stored strings with
   `WaypointCategory.fromStored`, which accepts both forms (#61).
-- **Last PRs:** #131 (Apple #125), #127 (Android #123), #119 (Android shared tile lookup), #118 (Android
-  parallel tile download), #116 (#115), #114 (#112, #113), #111 (#110, #105 part 3), #109 (#107), #108 (Android
-  #102), #106 (#104, #105 parts 1–2), #103 (Android #77, Apple #80), #101 (Android #100), #99 (Android #72), #97
-  (Apple #84, #86), #96 (Android #95), #94 (Apple #91, #93), #92 (Apple #89), #88 (Apple #85), #83 (Apple #78,
-  #81), #79 (Apple #75), #76 (Android #74), #73 (Android #68), #70 (#61 plus Android sync of saved routes and
-  waypoints; fixes #69), #67 (Android waypoint altitude, #65), #64 (Apple invalid altitudes, #63).
+- **Last PRs:** #134 (Android #129), #131 (Apple #125), #127 (Android #123), #119 (Android shared tile
+  lookup), #118 (Android parallel tile download), #116 (#115), #114 (#112, #113), #111 (#110, #105 part 3),
+  #109 (#107), #108 (Android #102), #106 (#104, #105 parts 1–2), #103 (Android #77, Apple #80), #101 (Android
+  #100), #99 (Android #72), #97 (Apple #84, #86), #96 (Android #95), #94 (Apple #91, #93), #92 (Apple #89),
+  #88 (Apple #85), #83 (Apple #78, #81), #79 (Apple #75), #76 (Android #74), #73 (Android #68), #70 (#61 plus
+  Android sync of saved routes and waypoints; fixes #69), #67 (Android waypoint altitude, #65), #64 (Apple
+  invalid altitudes, #63).
 - **User manuals** for all four platforms are in `docs/user/` (commit `0913fe4`).
 
 ## Baseline (checked 2026-12-25; Xcode 27.3)
@@ -257,7 +261,7 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
 | iOS tests (`OpenHikerTests`) | `xcodebuild test … -scheme OpenHiker` on `iPhone 17,OS=27.0` | **172/172 pass** (2026-12-25) |
 | watchOS build | `… -scheme 'OpenHiker Watch App'` on `Apple Watch Ultra 3 (49mm),OS=26.5` | builds |
 | macOS build | `… -scheme 'OpenHiker macOS' -destination 'platform=macOS'` | builds |
-| Android tests | `cd OpenHikerAndroid && ./gradlew test --continue` | all pass (`:core` 354/354, `:app` 308/308 per variant; 2026-12-25) |
+| Android tests | `cd OpenHikerAndroid && ./gradlew test --continue` | all pass (`:core` 354/354, `:app` 313/313 per variant; 2026-12-25) |
 
 The older destinations (iPhone 16 Pro, Apple Watch Ultra 2) only have old runtimes installed (iOS 18.4, watchOS
 11.x), and the iPhone 16 Pro run failed to find a destination (exit 70). CLAUDE.md and the skills now pin current
@@ -318,8 +322,6 @@ and WeatherKit framework build files kept Xcode-generated IDs (`6F81…`), not t
 - #126: Android: rebuild the region list from the region files when it cannot be read.
 - #128: Android regions: the map does not report an unreadable region list, and the error card on the
   Regions tab cannot be retried or dismissed.
-- #129: Android: a download cancelled during its final save deletes the files of a listed region;
-  `PlannedRouteRepository` and `SyncStateStore` rename without a sync.
 - #130: Apple: an unreadable region list has no way out (rebuild it from the region files, as #126), a
   failed save leaves an unlisted `.mbtiles` file, and the maps do not report the unreadable list (as #128).
 - #132: Apple: failures that are only printed in the watch's receive handlers (a received region or

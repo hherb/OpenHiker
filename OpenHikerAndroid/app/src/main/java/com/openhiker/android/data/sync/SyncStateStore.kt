@@ -20,6 +20,7 @@ package com.openhiker.android.data.sync
 
 import android.content.Context
 import android.util.Log
+import com.openhiker.android.util.writeTextAtomically
 import com.openhiker.core.formats.SyncManifest
 import com.openhiker.core.formats.Tombstone
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -187,13 +188,9 @@ class SyncStateStore internal constructor(
         }
     }
 
-    /** Writes the state file atomically; the caller holds [mutex]. */
+    /** Writes the state file through [writeTextAtomically]; the caller holds [mutex]. */
     private suspend fun write(state: SyncState) = withContext(Dispatchers.IO) {
-        val tmp = File(file.parentFile, "${file.name}.tmp")
-        tmp.writeText(json.encodeToString(state))
-        if (!tmp.renameTo(file)) {
-            throw IOException("Cannot replace sync state file ${file.path}")
-        }
+        writeTextAtomically(file, json.encodeToString(state))
         _state.value = state
     }
 

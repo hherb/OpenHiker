@@ -20,6 +20,7 @@ package com.openhiker.android.data.repository
 
 import android.content.Context
 import android.util.Log
+import com.openhiker.android.util.writeTextAtomically
 import com.openhiker.core.model.RegionMetadata
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -30,7 +31,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -241,24 +241,14 @@ class RegionRepository internal constructor(
     }
 
     /**
-     * Writes the region list to a temporary file and renames it over the old one, so a
+     * Writes the region list through a temporary file (see [writeTextAtomically]), so a
      * failed write never destroys the stored list; the caller holds [lock].
      *
      * @param metadata The regions to store.
      * @throws IOException If the list cannot be written.
      */
     private fun write(metadata: List<RegionMetadata>) {
-        val file = File(filesDir, METADATA_FILENAME)
-        val tmp = File(filesDir, "$METADATA_FILENAME.tmp")
-        FileOutputStream(tmp).use { out ->
-            out.write(json.encodeToString(metadata).toByteArray())
-            // Synced, so a power cut after the rename cannot leave an empty list file
-            out.fd.sync()
-        }
-        if (!tmp.renameTo(file)) {
-            tmp.delete()
-            throw IOException("Cannot replace region list ${file.path}")
-        }
+        writeTextAtomically(File(filesDir, METADATA_FILENAME), json.encodeToString(metadata))
     }
 
     companion object {
