@@ -67,7 +67,11 @@ looked at while choosing the region.
   `onlineStates`).
 - Deferred: #121 (on the map screen the download sheet closes when the download ends, so a failure or the
   missing-tiles note is seen only when the sheet is opened again).
-- Deferred: #122 (the download retries 403 and 404 and ignores `Retry-After`).
+- Done since (#122): the download tries a tile again only when the answer may change (no answer, an empty
+  tile, 408, 429, 5xx), waits as long as `Retry-After` asks, up to a minute, and asks once for a tile the
+  server refuses (403, 404). `tileRetryDelayMs`, `retryAfterMs` and `fetchTileWithRetry` in
+  `TileDownloadService.kt`, tested in `TileRetryTest`. Each tile decides alone: a server that asks for a
+  pause of more than a minute still gets one request for each tile that is left.
 - Done since (#123): the region list is read on first use, by the tile lookup too, so the first tile
   requests of a session no longer skip the regions, and a save can no longer overwrite a list that was not
   loaded or could not be read.

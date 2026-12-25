@@ -19,3 +19,8 @@ cache, and browsing never fills it.
 - From the Android review (PR #119): a region file that fails to read is set aside until the region list
   changes instead of being read again for every tile; a tile the download cannot get is logged and counted,
   and the user is told how many are missing.
+- Retries (#135, Android #122). `TileDownloader` makes one request per tile today: a tile that is not a 200
+  is dropped without a count, and one network error ends the whole download. Try again after no answer, an
+  empty tile, 408, 429 and 5xx (four attempts, waiting 2 s, 4 s and 8 s), wait as long as `Retry-After`
+  asks, up to a minute, and ask once for a tile the server refuses (403, 404). Android: `tileRetryDelayMs`
+  in `TileDownloadService.kt`.

@@ -46,6 +46,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.Headers
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -53,6 +54,7 @@ import java.io.File
 import java.io.IOException
 import kotlin.coroutines.resumeWithException
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -146,6 +148,140 @@ internal suspend fun listFinishedRegion(save: suspend () -> Unit, reportComplete
         reportCompleted()
     }
 
+private const val TAG = "TileDownloadService"
+
+/** How often a tile is asked for before it is given up, the first request included. */
+private const val MAX_TILE_ATTEMPTS = 4
+
+/** Wait after a tile's first failed attempt, in milliseconds. Doubles with each further attempt. */
+private const val INITIAL_BACKOFF_MS = 2000L
+
+/**
+ * Longest wait before a tile's next attempt, in milliseconds. A tile that needs a longer
+ * one is given up.
+ */
+private const val MAX_RETRY_WAIT_MS = 60_000L
+
+/** HTTP 408 Request Timeout: the server gave up waiting for the request; it may be sent again. */
+private const val HTTP_REQUEST_TIMEOUT = 408
+
+/** HTTP 429 Too Many Requests: the server asks the client to slow down. */
+private const val HTTP_TOO_MANY_REQUESTS = 429
+
+/** First HTTP status of the server-error range (5xx). */
+private const val HTTP_SERVER_ERROR_MIN = 500
+
+/** The HTTP statuses of a successful answer (2xx). */
+private val HTTP_SUCCESS = 200..299
+
+/**
+ * Decides whether a tile request that failed is tried again, and after how long.
+ *
+ * Tried again: a request that got no answer (a network error), an empty tile (a 2xx
+ * status), 408, 429 and every 5xx. Any other status is the server's final word, for
+ * example 404 for a zoom level it does not offer or 403 for a request it does not
+ * allow. Asking again would only add load (#122).
+ *
+ * The wait doubles with each attempt, starting at [INITIAL_BACKOFF_MS]. A longer wait
+ * that the server asked for in `Retry-After` replaces it. A tile that would have to
+ * wait longer than [MAX_RETRY_WAIT_MS] is given up, because it would hold one of the
+ * download's request slots for all that time.
+ *
+ * @param attempt Zero-based number of the attempt that just failed.
+ * @param status HTTP status of the answer, or null if the request got no answer.
+ * @param retryAfterMs The wait the server asked for in milliseconds (see
+ *   [retryAfterMs]), or null if it named none.
+ * @return Milliseconds to wait before the next attempt, or null to give the tile up.
+ */
+internal fun tileRetryDelayMs(attempt: Int, status: Int?, retryAfterMs: Long?): Long? {
+    if (attempt >= MAX_TILE_ATTEMPTS - 1) return null
+    val mayChange = status == null || status in HTTP_SUCCESS ||
+        status == HTTP_REQUEST_TIMEOUT || status == HTTP_TOO_MANY_REQUESTS ||
+        status >= HTTP_SERVER_ERROR_MIN
+    if (!mayChange) return null
+    val waitMs = maxOf(INITIAL_BACKOFF_MS shl attempt, retryAfterMs ?: 0L)
+    return waitMs.takeIf { it <= MAX_RETRY_WAIT_MS }
+}
+
+/**
+ * Reads how long the server asks the client to wait from the `Retry-After` header.
+ *
+ * The header holds either a number of seconds or an HTTP date.
+ *
+ * @param headers The headers of the server's answer.
+ * @param nowMs The current time in milliseconds since the epoch, for the date form.
+ * @return The wait in milliseconds, never negative, or null if the header is missing
+ *   or cannot be read.
+ */
+internal fun retryAfterMs(headers: Headers, nowMs: Long): Long? {
+    val seconds = headers["Retry-After"]?.trim()?.toLongOrNull()
+    // TimeUnit saturates at Long.MAX_VALUE where a multiplication would overflow
+    val waitMs = seconds?.let(TimeUnit.SECONDS::toMillis)
+        ?: headers.getDate("Retry-After")?.let { it.time - nowMs }
+    return waitMs?.coerceAtLeast(0)
+}
+
+/**
+ * Fetches one tile from the server, trying again as [tileRetryDelayMs] allows.
+ *
+ * An empty answer counts as a failure. When the tile is given up, the last failure
+ * is logged; the caller counts the tile as missing and tells the user.
+ *
+ * If the server fails but the tile HTTP client still has an expired copy of the
+ * tile, the client answers with that copy and it is returned: an old tile is better
+ * in an offline region than a hole.
+ *
+ * @param client The HTTP client to send the requests with.
+ * @param url The tile's URL.
+ * @return The tile image data, or null if the tile was given up.
+ */
+internal suspend fun fetchTileWithRetry(client: OkHttpClient, url: String): ByteArray? {
+    // shortcut: each tile decides alone, so a server that asks for a long pause still
+    // gets one request per remaining tile; stop the whole download if that is seen.
+    var attempt = 0
+    while (true) {
+        var status: Int? = null
+        var serverWaitMs: Long? = null
+        val failure = try {
+            executeAsync(client.newCall(Request.Builder().url(url).build())).use { response ->
+                val data = if (response.isSuccessful) response.body?.bytes() else null
+                if (data != null && data.isNotEmpty()) return data
+                status = response.code
+                serverWaitMs = retryAfterMs(response.headers, System.currentTimeMillis())
+                if (response.isSuccessful) "empty tile" else "HTTP ${response.code}"
+            }
+        } catch (e: IOException) {
+            e.toString()
+        }
+
+        val waitMs = tileRetryDelayMs(attempt, status, serverWaitMs)
+        if (waitMs == null) {
+            Log.w(TAG, "Tile $url given up after ${attempt + 1} attempt(s): $failure")
+            return null
+        }
+        delay(waitMs)
+        attempt++
+    }
+}
+
+/**
+ * Executes an OkHttp [Call] asynchronously, suspending the coroutine
+ * instead of blocking a thread. Cancels the HTTP call if the coroutine
+ * is cancelled, and closes a response that arrives just as it is.
+ */
+private suspend fun executeAsync(call: Call): Response =
+    suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onResponse(call: Call, response: Response) {
+                continuation.resume(response) { _, late, _ -> late.close() }
+            }
+            override fun onFailure(call: Call, e: IOException) {
+                continuation.resumeWithException(e)
+            }
+        })
+    }
+
 /**
  * Service for downloading map tiles from a tile server into an MBTiles database.
  *
@@ -163,8 +299,10 @@ internal suspend fun listFinishedRegion(save: suspend () -> Unit, reportComplete
  *   respect OSM policy; retries are spaced by their backoff instead
  * - Batch processing: Writes to the database every [TILES_PER_BATCH] tiles, each
  *   batch in one transaction that never spans a suspension
- * - Retry: [MAX_RETRY_ATTEMPTS] attempts, waiting 2s, 4s and 8s between them
- * - Missing tiles: a tile that fails every attempt is left out, logged and counted;
+ * - Retry: up to four attempts, waiting 2s, 4s and 8s between them or as long as
+ *   the server asks; a tile the server refuses (403, 404) is asked for once (see
+ *   [tileRetryDelayMs])
+ * - Missing tiles: a tile that is given up is left out, logged and counted;
  *   a download that gets no tile at all fails
  * - Subdomain distribution: Deterministic hash for HTTP cache coherence
  */
@@ -247,7 +385,9 @@ class TileDownloadService @Inject constructor(
             val (downloadedCount, failedCount) = collectTiles(
                 tiles = allTiles,
                 localTile = { tile -> localTile(tile, tileServer) },
-                fetchTile = { tile -> downloadTileWithRetry(tile, tileServer) },
+                fetchTile = { tile ->
+                    fetchTileWithRetry(httpClient, tileServer.buildTileUrl(tile.x, tile.y, tile.z))
+                },
                 maxInFlight = httpClient.dispatcher.maxRequests,
                 startIntervalMs = RATE_LIMIT_DELAY_MS,
                 batchSize = TILES_PER_BATCH,
@@ -341,7 +481,7 @@ class TileDownloadService @Inject constructor(
      * region of the same tile server or from its disk cache, and with 504 when it
      * has neither. A cached tile past its lifetime counts as missing, so the region
      * gets a fresh copy from the server instead (unless the server then fails: see
-     * [downloadTileWithRetry]).
+     * [fetchTileWithRetry]).
      *
      * @param tile The tile coordinate wanted.
      * @param server The tile server configuration.
@@ -362,60 +502,6 @@ class TileDownloadService @Inject constructor(
             Log.w(TAG, "Local lookup of tile $tile failed, fetching it instead: ${e.message}")
             null
         }
-
-    /**
-     * Downloads a single tile with exponential backoff retry.
-     *
-     * Uses OkHttp's async [Call.enqueue] wrapped in [suspendCancellableCoroutine]
-     * so the coroutine doesn't block an IO dispatcher thread while waiting for the
-     * network response. The OkHttp call is cancelled if the coroutine is cancelled.
-     *
-     * Attempts the download up to [MAX_RETRY_ATTEMPTS] times, waiting 2s, 4s and 8s
-     * between the attempts. An empty answer counts as a failure. When the attempts
-     * run out, the last failure is logged.
-     *
-     * If the server fails but the tile HTTP client still has an expired copy of the
-     * tile, the client answers with that copy and it is stored: an old tile is better
-     * in an offline region than a hole.
-     *
-     * @param tile The tile coordinate to download.
-     * @param server The tile server configuration.
-     * @return The tile image data, or null if all attempts failed.
-     */
-    private suspend fun downloadTileWithRetry(
-        tile: TileCoordinate,
-        server: TileServer
-    ): ByteArray? {
-        val url = server.buildTileUrl(tile.x, tile.y, tile.z)
-        var lastFailure = ""
-
-        repeat(MAX_RETRY_ATTEMPTS) { attempt ->
-            try {
-                val request = Request.Builder()
-                    .url(url)
-                    .build()
-
-                executeAsync(httpClient.newCall(request)).use { response ->
-                    if (response.isSuccessful) {
-                        val data = response.body?.bytes()
-                        if (data != null && data.isNotEmpty()) return data
-                        lastFailure = "empty tile"
-                    } else {
-                        lastFailure = "HTTP ${response.code}"
-                    }
-                }
-            } catch (e: IOException) {
-                lastFailure = e.toString()
-            }
-
-            if (attempt < MAX_RETRY_ATTEMPTS - 1) {
-                val backoffMs = INITIAL_BACKOFF_MS * (1L shl attempt)
-                delay(backoffMs)
-            }
-        }
-        Log.w(TAG, "Tile $tile could not be downloaded: $lastFailure")
-        return null
-    }
 
     /**
      * Downloads OSM trail data and builds a routing graph for the region.
@@ -478,27 +564,7 @@ class TileDownloadService @Inject constructor(
         }
     }
 
-    /**
-     * Executes an OkHttp [Call] asynchronously, suspending the coroutine
-     * instead of blocking a thread. Cancels the HTTP call if the coroutine
-     * is cancelled, and closes a response that arrives just as it is.
-     */
-    private suspend fun executeAsync(call: Call): Response =
-        suspendCancellableCoroutine { continuation ->
-            continuation.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : Callback {
-                override fun onResponse(call: Call, response: Response) {
-                    continuation.resume(response) { _, late, _ -> late.close() }
-                }
-                override fun onFailure(call: Call, e: IOException) {
-                    continuation.resumeWithException(e)
-                }
-            })
-        }
-
     companion object {
-        private const val TAG = "TileDownloadService"
-
         /** Asks the tile HTTP client for a tile only if the device already has it. */
         private val ONLY_IF_CACHED = CacheControl.Builder().onlyIfCached().build()
 
@@ -510,11 +576,5 @@ class TileDownloadService @Inject constructor(
 
         /** Number of tiles held in memory before they are written in one database transaction. */
         private const val TILES_PER_BATCH = 150
-
-        /** Maximum number of retry attempts for a failed tile download. */
-        private const val MAX_RETRY_ATTEMPTS = 4
-
-        /** Initial backoff delay in milliseconds (doubles each retry). */
-        private const val INITIAL_BACKOFF_MS = 2000L
     }
 }
