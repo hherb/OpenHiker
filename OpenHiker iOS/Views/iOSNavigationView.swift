@@ -546,6 +546,9 @@ struct iOSNavigationView: View {
 
         downloadTask = Task {
             do {
+                // Fail before downloading: a region cannot be added to a list that cannot be read (#125)
+                try regionStorage.loadRegionsOrThrow()
+
                 var totalTiles = 0
                 let mbtilesURL = try await tileDownloader.downloadRegion(
                     request, server: downloadTileServer
@@ -566,14 +569,14 @@ struct iOSNavigationView: View {
                     )
                 }
 
-                await MainActor.run {
+                try await MainActor.run {
                     let savedRegion = regionStorage.createRegion(
                         from: request,
                         mbtilesURL: mbtilesURL,
                         tileCount: totalTiles,
                         hasRoutingData: routingDataBuilt
                     )
-                    regionStorage.saveRegion(savedRegion)
+                    try regionStorage.saveRegion(savedRegion)
 
                     // Transfer to watch if connected
                     if watchConnectivity.isPaired {

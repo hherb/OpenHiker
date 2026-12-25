@@ -22,6 +22,10 @@ When you start the app, OpenHiker automatically:
 ### Managing Regions
 - **Swipe right** on a region to rename it
 - Regions are received from your iPhone via WatchConnectivity
+- If the watch cannot read or save its list of regions, "Region list problem" at the top of the tab says
+  why. The map files are still on the watch, but until the list can be read, a region sent from the iPhone
+  is not saved to the watch's list, so the map does not load it, the watch does not ask the iPhone for
+  maps, and regions cannot be renamed: the app never writes a new list over one it could not read
 
 ## Routes Tab
 

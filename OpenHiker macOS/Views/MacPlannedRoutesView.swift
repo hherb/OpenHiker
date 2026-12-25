@@ -191,7 +191,7 @@ struct MacPlannedRoutesView: View {
                 Menu {
                     let routableRegions = regionStorage.regions.filter(\.hasRoutingData)
                     if routableRegions.isEmpty {
-                        Text("Download a region with routing data first")
+                        Text(regionStorage.loadError ?? "Download a region with routing data first")
                     } else {
                         ForEach(routableRegions) { region in
                             Button(region.name) {

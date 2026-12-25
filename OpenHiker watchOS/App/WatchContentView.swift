@@ -355,7 +355,19 @@ struct RegionsListView: View {
     var body: some View {
         NavigationStack {
             List {
-                if connectivityManager.availableRegions.isEmpty {
+                // The region list could not be read or saved (#125).
+                let problems = [connectivityManager.regionListError, connectivityManager.regionSaveError]
+                    .compactMap { $0 }
+                if !problems.isEmpty {
+                    Section("Region list problem") {
+                        ForEach(problems, id: \.self) { message in
+                            Label(message, systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption2)
+                        }
+                    }
+                }
+
+                if connectivityManager.availableRegions.isEmpty && connectivityManager.regionListError == nil {
                     Text("No offline maps")
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .center)

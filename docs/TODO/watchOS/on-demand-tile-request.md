@@ -23,3 +23,7 @@ The watch can request map tiles from the phone when no region is loaded. A "Requ
 - Phone creates RegionSelectionRequest, downloads via TileDownloader, saves via RegionStorage
 - Transfer uses existing `transferMBTilesFile()` mechanism
 - `isTileRequestPending` reset when MBTiles file received on watch
+- The phone replies `["status": "error", "reason": ...]` when it cannot read its region list (#125): the
+  download could not be listed. `isTileRequestPending` is reset on that reply too
+- The watch does not send the request while it cannot read its own region list: a received region could
+  not be listed there
