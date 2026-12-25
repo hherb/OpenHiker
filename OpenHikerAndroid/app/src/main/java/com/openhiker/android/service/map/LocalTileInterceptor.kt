@@ -84,7 +84,13 @@ class LocalTileInterceptor(
 
         // OkHttp allows one open response per call, so the error response is closed
         // before the cache is asked; its body is kept in case there is no cached copy.
-        val errorBody = response.use { it.peekBody(Long.MAX_VALUE) }
+        val errorBody = try {
+            response.use { it.peekBody(Long.MAX_VALUE) }
+        } catch (e: IOException) {
+            // The caller needs the status and Retry-After more than the error's text
+            Log.d(TAG, "Error body of ${request.url} (HTTP ${response.code}) broke off: $e")
+            ByteArray(0).toResponseBody()
+        }
         return cachedCopy(chain, canonical, "HTTP ${response.code}")
             ?: response.newBuilder().body(errorBody).build()
     }

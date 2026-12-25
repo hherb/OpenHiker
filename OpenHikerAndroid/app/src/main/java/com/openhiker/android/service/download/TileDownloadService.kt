@@ -150,7 +150,10 @@ internal suspend fun listFinishedRegion(save: suspend () -> Unit, reportComplete
 
 private const val TAG = "TileDownloadService"
 
-/** How often a tile is asked for before it is given up, the first request included. */
+/**
+ * How many attempts a tile gets before it is given up, the first included. OkHttp may
+ * itself resend a 408, or a 503 with `Retry-After: 0`, once within an attempt.
+ */
 private const val MAX_TILE_ATTEMPTS = 4
 
 /** Wait after a tile's first failed attempt, in milliseconds. Doubles with each further attempt. */
@@ -214,7 +217,7 @@ internal fun tileRetryDelayMs(attempt: Int, status: Int?, retryAfterMs: Long?): 
  *   or cannot be read.
  */
 internal fun retryAfterMs(headers: Headers, nowMs: Long): Long? {
-    val seconds = headers["Retry-After"]?.trim()?.toLongOrNull()
+    val seconds = headers["Retry-After"]?.toLongOrNull()
     // TimeUnit saturates at Long.MAX_VALUE where a multiplication would overflow
     val waitMs = seconds?.let(TimeUnit.SECONDS::toMillis)
         ?: headers.getDate("Retry-After")?.let { it.time - nowMs }
@@ -224,12 +227,12 @@ internal fun retryAfterMs(headers: Headers, nowMs: Long): Long? {
 /**
  * Fetches one tile from the server, trying again as [tileRetryDelayMs] allows.
  *
- * An empty answer counts as a failure. When the tile is given up, the last failure
- * is logged; the caller counts the tile as missing and tells the user.
+ * An empty answer counts as a failure. Every failure is logged, the one that gives the
+ * tile up as a warning; the caller counts the tile as missing and tells the user.
  *
- * If the server fails but the tile HTTP client still has an expired copy of the
- * tile, the client answers with that copy and it is returned: an old tile is better
- * in an offline region than a hole.
+ * If the request fails for any reason but the tile HTTP client still has an expired
+ * copy of the tile, the client answers with that copy and it is returned: an old tile
+ * is better in an offline region than a hole.
  *
  * @param client The HTTP client to send the requests with.
  * @param url The tile's URL.
@@ -237,7 +240,8 @@ internal fun retryAfterMs(headers: Headers, nowMs: Long): Long? {
  */
 internal suspend fun fetchTileWithRetry(client: OkHttpClient, url: String): ByteArray? {
     // shortcut: each tile decides alone, so a server that asks for a long pause still
-    // gets one request per remaining tile; stop the whole download if that is seen.
+    // gets one request per remaining tile, and one that keeps asking for up to a minute
+    // slows the download to a crawl; pause or stop the whole download if that is seen.
     var attempt = 0
     while (true) {
         var status: Int? = null
@@ -248,7 +252,8 @@ internal suspend fun fetchTileWithRetry(client: OkHttpClient, url: String): Byte
                 if (data != null && data.isNotEmpty()) return data
                 status = response.code
                 serverWaitMs = retryAfterMs(response.headers, System.currentTimeMillis())
-                if (response.isSuccessful) "empty tile" else "HTTP ${response.code}"
+                val asked = serverWaitMs?.let { ", server asks for a wait of $it ms" }.orEmpty()
+                (if (response.isSuccessful) "empty tile" else "HTTP ${response.code}") + asked
             }
         } catch (e: IOException) {
             e.toString()
@@ -259,6 +264,7 @@ internal suspend fun fetchTileWithRetry(client: OkHttpClient, url: String): Byte
             Log.w(TAG, "Tile $url given up after ${attempt + 1} attempt(s): $failure")
             return null
         }
+        Log.d(TAG, "Tile $url: $failure; trying again in $waitMs ms")
         delay(waitMs)
         attempt++
     }

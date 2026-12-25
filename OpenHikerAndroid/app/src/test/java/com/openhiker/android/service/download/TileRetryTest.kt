@@ -18,18 +18,29 @@
 
 package com.openhiker.android.service.download
 
+import com.openhiker.android.di.buildTileClient
+import com.openhiker.core.model.TileServer
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import okhttp3.Headers.Companion.headersOf
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.util.concurrent.TimeUnit
 
 /**
  * Tests the retry policy of a region download's tile requests (#122): which failures
@@ -45,15 +56,35 @@ class TileRetryTest {
     @get:Rule
     val server = MockWebServer()
 
+    @get:Rule
+    val cacheDir = TemporaryFolder()
+
     private val client = OkHttpClient()
+
+    /** The client the app downloads with, disk cache and interceptors included. */
+    private fun appClient(): OkHttpClient = buildTileClient(
+        cacheDir = cacheDir.root,
+        maxRequests = 18,
+        maxRequestsPerHost = 6,
+        localTile = { _, _ -> null },
+        servers = listOf(
+            TileServer(
+                id = "t",
+                displayName = "Test",
+                urlTemplate = server.url("/").toString() + "{z}/{x}/{y}.png",
+                subdomains = emptyList(),
+                attribution = ""
+            )
+        )
+    )
 
     /** A response with [code] and no body. */
     private fun status(code: Int): MockResponse = MockResponse().setResponseCode(code)
 
-    /** Queues [responses] and fetches a tile from the local server. */
-    private suspend fun fetch(vararg responses: MockResponse): String? {
+    /** Queues [responses] and fetches a tile from the local server with [with]. */
+    private suspend fun fetch(vararg responses: MockResponse, with: OkHttpClient = client): String? {
         responses.forEach(server::enqueue)
-        return fetchTileWithRetry(client, server.url("/8/1/2.png").toString())?.decodeToString()
+        return fetchTileWithRetry(with, server.url("/8/1/2.png").toString())?.decodeToString()
     }
 
     // --- tileRetryDelayMs ---
@@ -108,7 +139,7 @@ class TileRetryTest {
 
     @Test
     fun `Retry-After in seconds is read`() {
-        assertEquals(120_000L, retryAfterMs(headersOf("Retry-After", " 120 "), nowMs = 0))
+        assertEquals(120_000L, retryAfterMs(headersOf("Retry-After", "120"), nowMs = 0))
     }
 
     @Test
@@ -198,5 +229,45 @@ class TileRetryTest {
         assertNull(fetch(busy, MockResponse().setBody("never asked for")))
         assertEquals(1, server.requestCount)
         assertEquals(0L, currentTime)
+    }
+
+    @Test
+    fun `a Retry-After date is compared with the current time`() = runTest {
+        val past = status(429).setHeader("Retry-After", "Sat, 01 Jan 2000 00:00:00 GMT")
+        assertEquals("tile", fetch(past, MockResponse().setBody("tile")))
+        assertEquals(2_000L, currentTime)
+    }
+
+    @Test
+    fun `a Retry-After counts only for the attempt it came with`() = runTest {
+        val busy = status(429).setHeader("Retry-After", "5")
+        assertEquals("tile", fetch(busy, status(500), MockResponse().setBody("tile")))
+        assertEquals(5_000L + 4_000L, currentTime)
+    }
+
+    @Test
+    fun `the app's client asks the server again after an empty tile`() = runTest {
+        assertEquals("tile", fetch(MockResponse(), MockResponse().setBody("tile"), with = appClient()))
+        assertEquals(2, server.requestCount)
+        assertEquals(2_000L, currentTime)
+    }
+
+    @Test
+    fun `the app's client passes on the server's Retry-After`() = runTest {
+        val busy = status(429).setHeader("Retry-After", "5")
+        assertEquals("tile", fetch(busy, MockResponse().setBody("tile"), with = appClient()))
+        assertEquals(5_000L, currentTime)
+    }
+
+    @Test
+    fun `cancelling the fetch cancels its request`() = runBlocking {
+        val silent = MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
+        val job = launch(Dispatchers.IO) { fetch(silent) }
+        assertNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+
+        job.cancelAndJoin()
+
+        // Without the cancel the request would run until the client's 10 s read timeout
+        withTimeout(5_000) { while (client.dispatcher.runningCallsCount() > 0) delay(10) }
     }
 }

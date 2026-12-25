@@ -55,7 +55,7 @@ The iOS app features targeted for Android:
 
 ### 2. Tile Downloading (TileDownloader)
 
-**iOS approach:** Swift Actor with rate-limited concurrent downloads (50ms throttle, 150 tiles/batch), URLSession with 6 connections/host, subdomain rotation, exponential backoff retry.
+**iOS approach:** Swift Actor with rate-limited concurrent downloads (50ms throttle, 150 tiles/batch), URLSession with 6 connections/host, subdomain rotation. No retry (#135).
 
 **Android equivalent:**
 - **OkHttp** with a `Dispatcher` configured for connection limits

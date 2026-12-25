@@ -143,7 +143,7 @@ internal fun buildTileClient(
         }
         .addInterceptor(LocalTileInterceptor(localTile, servers))
         .addNetworkInterceptor { chain ->
-            withTileCacheLifetime(chain.proceed(chain.request()), servers)
+            withTileCacheLifetime(withSafeRetryAfter(chain.proceed(chain.request())), servers)
         }
         .build()
 }
@@ -153,8 +153,9 @@ internal fun buildTileClient(
  *
  * A tile that arrived (200) or was confirmed unchanged (304) is kept for
  * [TILE_CACHE_MAX_AGE_DAYS], whatever the server asked for. Any other answer to a
- * tile request (not found, rate limited, server error) is not stored at all, so the
- * next request asks the server again. Responses that are not tiles are left alone.
+ * tile request (an empty tile, not found, rate limited, server error) is not stored at
+ * all, so the next request asks the server again. Responses that are not tiles are left
+ * alone.
  *
  * @param response A response fresh from the network.
  * @param servers The tile servers whose responses are treated as tiles.
@@ -164,8 +165,12 @@ internal fun buildTileClient(
 private fun withTileCacheLifetime(response: Response, servers: List<TileServer>): Response {
     TileServer.parseTileUrl(response.request.url.toString(), servers) ?: return response
 
-    val isTile = response.code == HttpURLConnection.HTTP_OK ||
-        response.code == HttpURLConnection.HTTP_NOT_MODIFIED
+    val isTile = when (response.code) {
+        // Peeking also finds an empty tile whose length the server does not announce
+        HttpURLConnection.HTTP_OK -> response.peekBody(1).contentLength() > 0
+        HttpURLConnection.HTTP_NOT_MODIFIED -> true
+        else -> false
+    }
     val cacheControl = if (isTile) {
         CacheControl.Builder().maxAge(TILE_CACHE_MAX_AGE_DAYS, TimeUnit.DAYS).build()
     } else {
@@ -176,6 +181,22 @@ private fun withTileCacheLifetime(response: Response, servers: List<TileServer>)
         // OkHttp reads Pragma as it reads Cache-Control, so a "no-cache" there would win
         .removeHeader("Pragma")
         .build()
+}
+
+/**
+ * Caps a `Retry-After` that does not fit an Int.
+ *
+ * OkHttp 4.12 parses the header of a 408 or 503 as an Int and throws an uncaught
+ * `NumberFormatException` on its own thread, which ends the app, if it is larger.
+ *
+ * @param response A response fresh from the network.
+ * @return The response, with an oversized number of seconds replaced by the largest Int.
+ */
+private fun withSafeRetryAfter(response: Response): Response {
+    val value = response.header("Retry-After") ?: return response
+    val tooLarge = value.all(Char::isDigit) && value.toIntOrNull() == null
+    if (!tooLarge) return response
+    return response.newBuilder().header("Retry-After", Int.MAX_VALUE.toString()).build()
 }
 
 /**

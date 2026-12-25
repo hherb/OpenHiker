@@ -21,9 +21,9 @@ looked at while choosing the region.
 - MapLibre is given a client derived from the tile HTTP client (`HttpRequestUtil.setOkHttpClient` in
   `OpenHikerApp`), so browsing shares the lookup and the cache.
 - Cached tiles are kept 30 days whatever the server asks for, an expired tile is still used when the network
-  fails or the server answers with an error, and error responses are never cached.
+  fails or the server answers with an error, and error responses and empty tiles are never cached.
 - The region download takes local tiles first, without the request rate limit (`collectTiles` in
-  `TileDownloadService.kt`). A tile that fails every attempt is left out, logged and counted: the result
+  `TileDownloadService.kt`). A tile that is given up is left out, logged and counted: the result
   says how many tiles are missing, and a download that gets no tile at all fails and removes its files.
 - A region file that fails to read is closed and set aside until the region list changes, so a damaged file
   is not read again for every tile. Android no longer deletes a region or routing database it finds
@@ -68,10 +68,13 @@ looked at while choosing the region.
 - Deferred: #121 (on the map screen the download sheet closes when the download ends, so a failure or the
   missing-tiles note is seen only when the sheet is opened again).
 - Done since (#122): the download tries a tile again only when the answer may change (no answer, an empty
-  tile, 408, 429, 5xx), waits as long as `Retry-After` asks, up to a minute, and asks once for a tile the
-  server refuses (403, 404). `tileRetryDelayMs`, `retryAfterMs` and `fetchTileWithRetry` in
-  `TileDownloadService.kt`, tested in `TileRetryTest`. Each tile decides alone: a server that asks for a
-  pause of more than a minute still gets one request for each tile that is left.
+  tile, 408, 429, 5xx), waits as long as `Retry-After` asks if that is longer than the backoff, gives the
+  tile up if it asks for more than a minute, and asks once for a tile the server refuses (403, 404).
+  `tileRetryDelayMs`, `retryAfterMs` and `fetchTileWithRetry` in `TileDownloadService.kt`, tested in
+  `TileRetryTest`. Each tile decides alone: a server that asks for a pause of more than a minute still gets
+  one request for each tile that is left.
+- Deferred: #137 (a pause shared by the whole download when the server asks for one, and telling the user why
+  tiles failed).
 - Done since (#123): the region list is read on first use, by the tile lookup too, so the first tile
   requests of a session no longer skip the regions, and a save can no longer overwrite a list that was not
   loaded or could not be read.
