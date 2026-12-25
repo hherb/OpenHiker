@@ -20,6 +20,7 @@ package com.openhiker.android.data.repository
 
 import android.content.Context
 import com.openhiker.android.data.sync.SyncStateStore
+import com.openhiker.android.util.writeTextAtomically
 import com.openhiker.core.model.PlannedRoute
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -165,8 +166,9 @@ class PlannedRouteRepository internal constructor(
     /**
      * Saves a planned route to disk as a JSON file, then updates the in-memory list.
      *
-     * The JSON goes to a temporary file that is then renamed over the old one, so a failed write
-     * (for example a full disk) never destroys the route already saved under that ID.
+     * The JSON goes to a temporary file that is synced and then renamed over the old one (see
+     * [writeTextAtomically]), so a failed write (for example a full disk) never destroys the route
+     * already saved under that ID.
      *
      * @param route The planned route to save.
      * @throws IOException If the file cannot be written. The file on disk and the in-memory list
@@ -174,13 +176,9 @@ class PlannedRouteRepository internal constructor(
      */
     suspend fun save(route: PlannedRoute) = withContext(Dispatchers.IO) {
         val file = File(storageDirectory, "${route.id}.json")
-        // ".json.tmp" has extension "tmp", so loadAll never reads a leftover temp file.
-        val tmp = File(file.parentFile, "${file.name}.tmp")
-        tmp.writeText(json.encodeToString(route))
-        if (!tmp.renameTo(file)) {
-            tmp.delete()
-            throw IOException("Cannot replace planned route file ${file.path}")
-        }
+        // The temporary file is "<id>.json.tmp": extension "tmp", so loadAll never reads a
+        // leftover one.
+        writeTextAtomically(file, json.encodeToString(route))
 
         val current = _routes.value.toMutableList()
         current.removeAll { it.id == route.id }

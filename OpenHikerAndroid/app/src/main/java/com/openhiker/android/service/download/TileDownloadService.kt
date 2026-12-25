@@ -34,6 +34,7 @@ import com.openhiker.core.model.RegionMetadata
 import com.openhiker.core.model.TileServer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -128,6 +129,24 @@ internal suspend fun collectTiles(
 }
 
 /**
+ * Adds a finished region to the region list and reports the download as complete.
+ *
+ * A cancel cannot interrupt this step. [save] switches to another dispatcher, and such
+ * a call throws `CancellationException` when the download was cancelled meanwhile, even
+ * though the list was already written. The download would then delete the files of a
+ * region that is on the list (#129). A cancel that arrives here is too late: the region
+ * stays, with its files.
+ *
+ * @param save Adds the region to the stored list; throws if it cannot.
+ * @param reportCompleted Publishes the "completed" progress. Not called if [save] throws.
+ */
+internal suspend fun listFinishedRegion(save: suspend () -> Unit, reportCompleted: () -> Unit) =
+    withContext(NonCancellable) {
+        save()
+        reportCompleted()
+    }
+
+/**
  * Service for downloading map tiles from a tile server into an MBTiles database.
  *
  * Downloads tiles in parallel with rate limiting to comply with OSM tile usage
@@ -176,7 +195,9 @@ class TileDownloadService @Inject constructor(
      *
      * Fails before any tile is fetched if the region list cannot be read, and fails if
      * the finished region cannot be added to the list. The region's files are removed in
-     * both cases.
+     * both cases, and when the download is cancelled. A cancel that arrives while the
+     * finished region is being added to the list comes too late: the region is kept (see
+     * [listFinishedRegion]).
      *
      * @param name Display name for the region.
      * @param boundingBox Geographic extent to download.
@@ -269,19 +290,25 @@ class TileDownloadService @Inject constructor(
                 tileCount = downloadedCount,
                 hasRoutingData = routingDataBuilt
             )
-            regionRepository.save(metadata)
-
-            _progress.value = RegionDownloadProgress(
-                regionId = regionId,
-                totalTiles = totalTiles,
-                downloadedTiles = downloadedCount,
-                currentZoom = maxZoom,
-                status = DownloadStatus.COMPLETED
+            // The last point at which a cancel still removes the region
+            currentCoroutineContext().ensureActive()
+            listFinishedRegion(
+                save = { regionRepository.save(metadata) },
+                reportCompleted = {
+                    _progress.value = RegionDownloadProgress(
+                        regionId = regionId,
+                        totalTiles = totalTiles,
+                        downloadedTiles = downloadedCount,
+                        currentZoom = maxZoom,
+                        status = DownloadStatus.COMPLETED
+                    )
+                }
             )
 
             regionId
         } catch (e: CancellationException) {
-            // Clean up on cancellation
+            // Cancelled before the region was listed (listFinishedRegion cannot be
+            // cancelled): nothing lists the partial files, so remove them
             store.close()
             File(mbtilesPath).delete()
             File(regionRepository.routingDbPath(regionId)).delete()
