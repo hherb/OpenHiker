@@ -556,7 +556,7 @@ struct MacRegionSelectorView: View {
                         tileCount: download.storedTiles,
                         hasRoutingData: routingDataBuilt
                     )
-                    try regionStorage.saveRegion(savedRegion)
+                    try regionStorage.saveDownloadedRegion(savedRegion)
 
                     // Trigger iCloud sync so iPhone can forward to watch
                     Task {

@@ -687,7 +687,7 @@ struct RegionSelectorView: View {
                         tileCount: download.storedTiles,
                         hasRoutingData: routingDataBuilt
                     )
-                    try regionStorage.saveRegion(region)
+                    try regionStorage.saveDownloadedRegion(region)
 
                     // Transfer to watch if connected
                     if watchConnectivity.isPaired {

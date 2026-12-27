@@ -537,6 +537,9 @@ struct iOSNavigationView: View {
     /// using the same process as ``RegionSelectorView``. On success, the region is saved
     /// to ``RegionStorage`` and auto-transferred to the paired Apple Watch if connected.
     /// The map style is switched to "Trails" so the downloaded offline tiles are used.
+    ///
+    /// A download that is cancelled, also during the routing build, or whose region cannot
+    /// be saved leaves no files behind (``RegionStorage/saveDownloadedRegion(_:)``, #140).
     private func startMapDownload() {
         guard let region = visibleMapRegion else { return }
 
@@ -588,7 +591,7 @@ struct iOSNavigationView: View {
                         tileCount: download.storedTiles,
                         hasRoutingData: routingDataBuilt
                     )
-                    try regionStorage.saveRegion(savedRegion)
+                    try regionStorage.saveDownloadedRegion(savedRegion)
 
                     // Transfer to watch if connected
                     if watchConnectivity.isPaired {
@@ -670,6 +673,9 @@ struct iOSNavigationView: View {
                     boundingBox: boundingBox
                 ) { _, _ in }
             }
+
+            // A cancelled download saves nothing (#140), so do not build its graph
+            try Task.checkCancellation()
 
             // Step 2: Build routing graph (elevation is fetched internally by the builder).
             await MainActor.run {
