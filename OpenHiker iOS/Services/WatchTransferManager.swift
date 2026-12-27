@@ -648,7 +648,9 @@ extension WatchConnectivityManager: WCSessionDelegate {
     /// separately.
     ///
     /// A download that fails, or whose region cannot be added to the region list, is
-    /// logged; the watch is not told (#82).
+    /// logged, and so are the tiles a finished download could not get; the watch is not
+    /// told (#82). A region with missing tiles is still saved and sent, and later requests
+    /// inside its area get that region again (#141).
     ///
     /// - Parameter message: The message dictionary containing `lat`, `lon`, and `radiusKm`.
     private func handleTileRequest(_ message: [String: Any]) {

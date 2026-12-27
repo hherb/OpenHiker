@@ -43,6 +43,7 @@ enum TileDownloadError: Error, LocalizedError {
     /// The server delivered none of the region's tiles.
     case noTiles(total: Int)
 
+    /// The sentence shown to the user in the "Download Failed" alert.
     var errorDescription: String? {
         switch self {
         case .noTiles(let total): return "None of the \(total) map tiles could be downloaded."
@@ -66,7 +67,7 @@ enum TileDownloadError: Error, LocalizedError {
 /// 4. Try a failed tile again if the answer may change (see
 ///    ``tileRetryDelay(attempt:status:retryAfter:)``), else leave it out and count it
 /// 5. Insert downloaded tiles into the MBTiles database
-/// 6. Report progress via the callback after each tile
+/// 6. Report progress via the callback after each tile that is stored
 actor TileDownloader {
     /// The URL session configured for tile downloads with rate limiting.
     private let session: URLSession
@@ -164,6 +165,14 @@ actor TileDownloader {
     /// Longest wait before a tile's next attempt, in seconds. A tile that needs a longer one
     /// is given up.
     private static let maxRetryWait: TimeInterval = 60
+
+    /// How many tiles of a batch must get no answer before the network counts as gone. One
+    /// tile alone may be that tile's trouble, such as a tile the server is too slow to draw.
+    private static let outageTileCount = 2
+
+    /// How much longer than the session's resource timeout a failed request may seem to have
+    /// taken before the app must have been suspended meanwhile.
+    private static let suspensionSlack: Duration = .seconds(60)
 
     /// The HTTP statuses of a successful answer (2xx).
     private static let httpSuccess = 200...299
@@ -282,21 +291,40 @@ actor TileDownloader {
         return wait.map { max($0, 0) }
     }
 
+    /// Whether a failed request waited for a connection until the session gave up.
+    ///
+    /// Without a connection a request waits for one until the session's resource timeout, so a
+    /// request that took that long found none. One that seems to have taken much longer did
+    /// not run all that time: the system had suspended the app, for example while the phone
+    /// was locked, and the failure says nothing about the network.
+    ///
+    /// - Parameters:
+    ///   - took: Time from the start of the request to its failure.
+    ///   - resourceTimeout: Longest time the session lets one request take.
+    /// - Returns: `true` if the request ended because no connection came.
+    static func waitedForConnection(took: Duration, resourceTimeout: Duration) -> Bool {
+        // shortcut: a suspension that ends within the slack still looks like an outage; keep
+        // the app running during a download to close this (#139).
+        took >= resourceTimeout && took < resourceTimeout + suspensionSlack
+    }
+
     /// Downloads all tiles for a region and writes them into an MBTiles database.
     ///
     /// Tiles are downloaded zoom level by zoom level, in batches of 150 tiles each.
     /// Individual network requests are throttled to ~20/sec to avoid overloading tile
-    /// servers, while cache hits proceed at full speed. Progress is reported after each tile.
+    /// servers, while cache hits proceed at full speed. Progress is reported after each tile
+    /// that is stored.
     ///
     /// A tile the server does not deliver is left out of the file and counted. The download
-    /// fails if it gets no tile at all, or if no request of a batch gets an answer, because
-    /// the network is then gone. A download that fails or is cancelled deletes its file; the
-    /// tiles it fetched stay in the cache, so the next download does not fetch them again.
+    /// fails if it gets no tile at all, or if the network is gone: no request of a batch got
+    /// an answer, and either ``outageTileCount`` tiles got none or one waited in vain for a
+    /// connection. A download that fails or is cancelled deletes its file; the tiles it
+    /// fetched stay in the cache, so the next download does not fetch them again.
     ///
     /// - Parameters:
     ///   - request: The ``RegionSelectionRequest`` specifying the area and zoom levels.
     ///   - server: The tile server to download from. Defaults to `.osmTopo`.
-    ///   - progress: A callback invoked after each tile to report download progress.
+    ///   - progress: A callback invoked after each stored tile to report download progress.
     /// - Returns: The MBTiles file, and how many of the region's tiles it holds.
     /// - Throws: ``TileDownloadError``, `CancellationError`, the `URLError` of a network
     ///   outage, or errors from file system operations and database writes.
@@ -360,10 +388,13 @@ actor TileDownloader {
             try tileStore.beginTransaction()
 
             for batch in tiles.chunked(into: batchSize) {
-                // Whether the server answered any request of this batch, and the last error
-                // of a tile that got no answer
+                // Whether the server answered any request of this batch, how many tiles got no
+                // answer, the last error of such a tile, and whether one of them waited in
+                // vain for a connection
                 var serverAnswered = false
+                var unansweredTiles = 0
                 var networkError: Error?
+                var waitedForConnection = false
 
                 try await withThrowingTaskGroup(of: (TileCoordinate, TileOutcome).self) { group in
                     for tile in batch {
@@ -376,8 +407,10 @@ actor TileDownloader {
                         switch outcome {
                         case .refused:
                             serverAnswered = true
-                        case .noAnswer(let error):
+                        case .noAnswer(let error, let waited):
+                            unansweredTiles += 1
                             networkError = error
+                            if waited { waitedForConnection = true }
                         case .tile(let data, let fromCache):
                             if !fromCache { serverAnswered = true }
                             try tileStore.insertTile(tile, data: data)
@@ -397,7 +430,10 @@ actor TileDownloader {
 
                 // Cached tiles make no request that would notice a cancel
                 try Task.checkCancellation()
-                if let networkError, !serverAnswered { throw networkError }
+                if let networkError, !serverAnswered,
+                   waitedForConnection || unansweredTiles >= Self.outageTileCount {
+                    throw networkError
+                }
 
                 // Periodic commit to keep WAL journal small
                 if tilesSinceCommit >= commitInterval {
@@ -462,17 +498,18 @@ actor TileDownloader {
     private enum TileOutcome: Sendable {
         /// The tile's image data.
         case tile(Data, fromCache: Bool)
-        /// Given up: the server's last answer was not a tile.
+        /// Given up: the server answered, but not with a tile, or the tile has no URL.
         case refused
-        /// Given up: the last request got no answer.
-        case noAnswer(Error)
+        /// Given up: no request for the tile got an answer. `waitedForConnection` tells whether
+        /// the last one waited for a connection until the session gave up.
+        case noAnswer(Error, waitedForConnection: Bool)
     }
 
     /// Gets a single tile from the local cache or else from the server.
     ///
     /// Cache hits return immediately without rate limiting. A tile from the server is added
-    /// to the cache. An empty cache file counts as missing: versions before #135 cached empty
-    /// answers.
+    /// to the cache. An empty cache file counts as missing: older versions of the app stored
+    /// empty answers there.
     ///
     /// - Parameters:
     ///   - tile: The ``TileCoordinate`` specifying zoom, column, and row.
@@ -515,10 +552,9 @@ actor TileDownloader {
     /// Fetches one tile from the server, trying again as
     /// ``tileRetryDelay(attempt:status:retryAfter:)`` allows.
     ///
-    /// Every attempt is throttled via ``throttleIfNeeded()``. No attempt starts once the tile
-    /// has taken as long as one request may take (the session's resource timeout). Without a
-    /// connection a request waits that long for one, so an outage is reported after one such
-    /// wait and not after four.
+    /// Every attempt is throttled via ``throttleIfNeeded()``. A request that waited in vain
+    /// for a connection (see ``waitedForConnection(took:resourceTimeout:)``) is the tile's
+    /// last, so an outage is reported after one such wait and not after four.
     ///
     /// - Parameter url: The tile's URL.
     /// - Returns: The tile, or why it was given up.
@@ -526,17 +562,21 @@ actor TileDownloader {
     private func fetchTile(from url: URL) async throws -> TileOutcome {
         // shortcut: each tile decides alone, so a server that asks for a long pause still gets
         // one request per remaining tile; pause or stop the whole download with #137.
-        let deadline = ContinuousClock.now + .seconds(session.configuration.timeoutIntervalForResource)
+        let resourceTimeout = Duration.seconds(session.configuration.timeoutIntervalForResource)
         var attempt = 0
+        var serverAnswered = false
         while true {
             try await throttleIfNeeded()
 
             var status: Int?
             var serverWait: TimeInterval?
+            var waitedForConnection = false
             let outcome: TileOutcome
             let failure: String
+            let started = ContinuousClock.now
             do {
                 let (data, response) = try await session.data(from: url)
+                serverAnswered = true
                 let httpResponse = response as? HTTPURLResponse
                 status = httpResponse?.statusCode
                 if let status, Self.httpSuccess.contains(status), !data.isEmpty {
@@ -549,11 +589,16 @@ actor TileDownloader {
             } catch {
                 // URLSession reports a cancelled task as a URLError
                 try Task.checkCancellation()
-                outcome = .noAnswer(error)
+                waitedForConnection = Self.waitedForConnection(
+                    took: started.duration(to: .now), resourceTimeout: resourceTimeout
+                )
+                // An earlier answer shows that the server can be reached
+                outcome = serverAnswered
+                    ? .refused : .noAnswer(error, waitedForConnection: waitedForConnection)
                 failure = error.localizedDescription
             }
 
-            guard ContinuousClock.now < deadline,
+            guard !waitedForConnection,
                   let wait = Self.tileRetryDelay(attempt: attempt, status: status, retryAfter: serverWait)
             else {
                 print("Tile \(url) given up after \(attempt + 1) attempt(s): \(failure)")

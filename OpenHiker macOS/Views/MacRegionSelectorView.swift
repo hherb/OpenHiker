@@ -571,8 +571,10 @@ struct MacRegionSelectorView: View {
             } catch {
                 await MainActor.run {
                     isDownloading = false
+                    downloadProgress = nil
                     downloadError = error
                     showError = true
+                    print("Download failed: \(error.localizedDescription)")
                 }
             }
         }

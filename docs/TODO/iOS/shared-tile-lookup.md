@@ -23,4 +23,5 @@ cache, and browsing never fills it.
 
 - Retries, the count of missing tiles and the message to the user (#135), in `TileDownloader.swift`, which
   iOS and macOS share. The policy is Android's (#122). Unlike Android, a download ends with the network
-  error when no request of a batch of 150 tiles gets an answer.
+  error when no request of a batch of up to 150 tiles gets an answer, and either two tiles got none or one
+  waited in vain for a connection.

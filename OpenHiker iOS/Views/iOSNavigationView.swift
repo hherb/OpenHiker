@@ -607,6 +607,7 @@ struct iOSNavigationView: View {
                     missingTilesNote = download.missingTilesNote
                 }
             } catch {
+                print("Download failed: \(error.localizedDescription)")
                 if !Task.isCancelled {
                     await MainActor.run {
                         isDownloadingRegion = false
