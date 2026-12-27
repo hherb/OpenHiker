@@ -147,6 +147,26 @@ final class TileDownloaderTests: XCTestCase {
         XCTAssertNil(TileDownloader.tileRetryDelay(attempt: 0, status: 429, retryAfter: 61))
     }
 
+    // MARK: - isTileImage
+
+    /// An answer is a tile if the server calls it an image or if it starts like a PNG file
+    /// (#142). The second rule covers a server that sends no `Content-Type`.
+    func testOnlyAnImageIsATile() {
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2])
+        let page = Data("<html>error</html>".utf8)
+
+        XCTAssertTrue(TileDownloader.isTileImage(Data([1, 2, 3]), contentType: "image/jpeg"))
+        XCTAssertTrue(TileDownloader.isTileImage(Data([1, 2, 3]), contentType: "IMAGE/PNG"))
+        XCTAssertTrue(TileDownloader.isTileImage(png, contentType: nil))
+        XCTAssertTrue(TileDownloader.isTileImage(png, contentType: "application/octet-stream"))
+
+        XCTAssertFalse(TileDownloader.isTileImage(page, contentType: "text/html; charset=utf-8"))
+        XCTAssertFalse(TileDownloader.isTileImage(page, contentType: "application/json"))
+        XCTAssertFalse(TileDownloader.isTileImage(page, contentType: nil))
+        XCTAssertFalse(TileDownloader.isTileImage(png.prefix(4), contentType: nil))
+        XCTAssertFalse(TileDownloader.isTileImage(Data(), contentType: "image/png"))
+    }
+
     // MARK: - retryAfter
 
     /// Reads a `Retry-After` header, 30 s after the epoch.
@@ -361,6 +381,24 @@ final class TileDownloaderTests: XCTestCase {
         XCTAssertEqual(StubTileServer.requests.filter { $0 == zoomOneTiles[0] }.count, 2)
     }
 
+    /// A server or its CDN may send an error page with status 200 (#142). It is not a tile: it
+    /// is tried again like an empty answer, then left out, and neither stored nor cached.
+    func testAPageAnsweredWithSuccessIsNotATile() async throws {
+        let page = StubTileServer.Answer.status(
+            200, contentType: "text/html", body: Data("<html>error</html>".utf8)
+        )
+        StubTileServer.queue(Array(repeating: page, count: 4), for: zoomOneTiles[0])
+        let downloader = makeDownloader()
+
+        let download = try await downloader.downloadRegion(request(1...1)) { _ in }
+        XCTAssertEqual(download.storedTiles, 3)
+        XCTAssertEqual(download.missingTilesNote, "1 of 4 map tiles could not be downloaded.")
+        XCTAssertEqual(waits.values, [2, 4, 8])
+
+        _ = try await downloader.downloadRegion(request(1...1)) { _ in }
+        XCTAssertEqual(StubTileServer.requests.filter { $0 == zoomOneTiles[0] }.count, 5)
+    }
+
     /// A request that took as long as the session's resource timeout waited for a connection.
     /// One that seems to have taken much longer was held up by a suspended app.
     func testOnlyARequestThatLastedTheResourceTimeoutWaitedForAConnection() {
@@ -435,12 +473,13 @@ private final class Recorder<Value>: @unchecked Sendable {
 
 /// Answers the requests of a `URLSession` in place of a tile server.
 ///
-/// Each path has a queue of answers. A path whose queue is empty gets ``tile``.
+/// Each path has a queue of answers. A path whose queue is empty gets ``tile`` as `image/png`.
 private final class StubTileServer: URLProtocol, @unchecked Sendable {
     /// One answer of the server.
     enum Answer {
-        /// An answer with this status. Its body is empty unless one is given.
-        case status(Int, retryAfter: String? = nil, body: Data = Data())
+        /// An answer with this status. It has an empty body and no `Content-Type` unless they
+        /// are given.
+        case status(Int, retryAfter: String? = nil, contentType: String? = nil, body: Data = Data())
         /// The request fails without an answer.
         case error(URLError.Code)
         /// Nothing happens until the request times out or is cancelled.
@@ -499,9 +538,10 @@ private final class StubTileServer: URLProtocol, @unchecked Sendable {
         }
         Self.onRequest?()
         switch answer {
-        case nil: respond(200, headers: [:], body: Self.tile, to: url)
-        case .status(let code, let retryAfter, let body):
-            respond(code, headers: retryAfter.map { ["Retry-After": $0] } ?? [:], body: body, to: url)
+        case nil: respond(200, headers: ["Content-Type": "image/png"], body: Self.tile, to: url)
+        case .status(let code, let retryAfter, let contentType, let body):
+            let headers = ["Retry-After": retryAfter, "Content-Type": contentType].compactMapValues { $0 }
+            respond(code, headers: headers, body: body, to: url)
         case .error(let code): client?.urlProtocol(self, didFailWithError: URLError(code))
         case .silence: break
         }
