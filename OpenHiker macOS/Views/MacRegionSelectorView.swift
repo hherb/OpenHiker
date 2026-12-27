@@ -102,6 +102,9 @@ struct MacRegionSelectorView: View {
     /// Whether the error alert is shown.
     @State private var showError = false
 
+    /// How many tiles the last download could not get, shown in an alert; `nil` when none are missing.
+    @State private var missingTilesNote: String?
+
     /// Minimum zoom level for downloads.
     @State private var minZoom: Int = 12
 
@@ -249,6 +252,17 @@ struct MacRegionSelectorView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(downloadError?.localizedDescription ?? "Unknown error")
+        }
+        .alert(
+            "Map Incomplete",
+            isPresented: Binding(
+                get: { missingTilesNote != nil },
+                set: { if !$0 { missingTilesNote = nil } }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(missingTilesNote ?? "")
         }
     }
 
@@ -519,9 +533,7 @@ struct MacRegionSelectorView: View {
                 // Fail before downloading: a region cannot be added to a list that cannot be read (#125)
                 try regionStorage.loadRegionsOrThrow()
 
-                var totalTiles = 0
-                let mbtilesURL = try await tileDownloader.downloadRegion(request, server: selectedTileServer) { progress in
-                    totalTiles = progress.totalTiles
+                let download = try await tileDownloader.downloadRegion(request, server: selectedTileServer) { progress in
                     Task { @MainActor in
                         self.downloadProgress = progress
                     }
@@ -532,16 +544,16 @@ struct MacRegionSelectorView: View {
                 if request.includeRoutingData {
                     routingDataBuilt = await buildRoutingGraph(
                         boundingBox: bb,
-                        mbtilesURL: mbtilesURL,
-                        totalTiles: totalTiles
+                        mbtilesURL: download.fileURL,
+                        totalTiles: download.storedTiles
                     )
                 }
 
                 try await MainActor.run {
                     let savedRegion = regionStorage.createRegion(
                         from: request,
-                        mbtilesURL: mbtilesURL,
-                        tileCount: totalTiles,
+                        mbtilesURL: download.fileURL,
+                        tileCount: download.storedTiles,
                         hasRoutingData: routingDataBuilt
                     )
                     try regionStorage.saveRegion(savedRegion)
@@ -554,6 +566,7 @@ struct MacRegionSelectorView: View {
                     isDownloading = false
                     downloadProgress = nil
                     regionName = ""
+                    missingTilesNote = download.missingTilesNote
                 }
             } catch {
                 await MainActor.run {

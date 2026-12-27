@@ -249,6 +249,8 @@ The watch map is rendered with **SpriteKit** (`MapScene`), not SwiftUI. This is 
 
 `TileDownloader` uses Swift's `actor` isolation for thread-safe concurrent downloads. It uses **subdomain rotation** across `a`/`b`/`c` tile server hosts to increase effective concurrency (URLSession limits connections per host, so 3 subdomains × 6 connections = up to 18 concurrent requests). Individual network requests are throttled to **~20/sec** (50ms spacing) to stay polite to tile servers, while cache hits bypass throttling entirely. The tile cache in `Library/Caches/TileCache/` avoids re-downloading tiles across sessions.
 
+A failed tile is asked for up to four times when the answer may change (no answer, an empty tile, 408, 429, 5xx), waiting 2 s, 4 s and 8 s or as long as `Retry-After` asks, up to a minute. A tile the server refuses (403, 404) is asked for once. Tiles that are given up are left out and counted, and the user is told how many are missing. A download that gets no tile, loses the network or is cancelled deletes its `.mbtiles` file.
+
 ### OSM PBF parsing pipeline
 
 The routing data pipeline works as follows:

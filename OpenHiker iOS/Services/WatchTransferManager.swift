@@ -702,20 +702,20 @@ extension WatchConnectivityManager: WCSessionDelegate {
                 try storage.loadRegionsOrThrow()
 
                 let downloader = TileDownloader()
-                let mbtilesURL = try await downloader.downloadRegion(request) { progress in
+                let download = try await downloader.downloadRegion(request) { progress in
                     print("Watch tile request: \(progress.downloadedTiles)/\(progress.totalTiles) tiles")
                 }
 
                 let region = storage.createRegion(
                     from: request,
-                    mbtilesURL: mbtilesURL,
-                    tileCount: request.boundingBox.estimateTileCount(zoomLevels: request.zoomLevels)
+                    mbtilesURL: download.fileURL,
+                    tileCount: download.storedTiles
                 )
                 try storage.saveRegion(region)
 
                 // Transfer tiles immediately so the watch gets a usable map ASAP
                 let metadata = storage.metadata(for: region)
-                transferMBTilesFile(at: mbtilesURL, metadata: metadata)
+                transferMBTilesFile(at: download.fileURL, metadata: metadata)
 
                 print("Watch tile request complete: \(region.name) transferred to watch")
 

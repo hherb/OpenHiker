@@ -4,7 +4,7 @@ Working notes for picking up in-flight work. Each section is one self-contained 
 start, and how to verify. Remove a section once its slice has landed. Add a new section when handing off new
 work. Planned work that has not started lives in `ROADMAP.md`.
 
-Last updated: 2026-12-25.
+Last updated: 2026-12-27.
 
 ---
 
@@ -31,12 +31,24 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
   answer, an empty tile, 408, 429 and 5xx get up to four attempts, waiting 2 s, 4 s and 8 s, or as long as
   `Retry-After` asks if that is longer. One of more than a minute gives the tile up, and a tile the server
   refuses (403, 404) is asked for once. Each tile decides alone, so a server that asks for a long pause
-  still gets one request for each tile that is left (#137). Apple's `TileDownloader` has no retry at all (#135).
+  still gets one request for each tile that is left (#137).
   The last step of a download, adding the region to the list and reporting it complete, cannot be cancelled
   (`listFinishedRegion`, #129): the save used to throw when a cancel arrived while it wrote, and the download
   then deleted the files of a region that was already on the list. A cancel before that step still removes the
   files. Details, emulator checks and open points: `docs/TODO/Android/shared-tile-lookup.md`. iOS and macOS
   are not started (see `ROADMAP.md`).
+- **Apple region download** (#135, `TileDownloader`, iOS and macOS) uses the same retry policy
+  (`tileRetryDelay`, `retryAfter(in:now:)`, `fetchTile`) and has the same limits (#137). `downloadRegion`
+  returns a `RegionTileDownload`: the file, `totalTiles`, `storedTiles` (now the region's tile count) and
+  `missingTilesNote`, which the three download screens show as a "Map Incomplete" alert. A tile request from
+  the watch only logs it (#82). A download that fails or is cancelled deletes its file; its tiles stay in
+  `TileCache`. Two rules Android does not have, because the session waits up to 300 s for a connection
+  (`waitsForConnectivity`): no attempt starts after a tile has taken that long, and a batch of 150 in which
+  no request got an answer ends the download with the network error. The session keeps no HTTP cache, or an
+  empty tile could answer its own retry. Tests: `TileDownloaderTests` (a `URLProtocol` stub behind the app's
+  own session configuration). Found on the way: `WritableTileStore` bound strings SQLite read after they were
+  freed, so region files made on iOS and macOS before this fix hold damaged `metadata` (name, zoom range,
+  bounds). Their tiles are fine; the route planner then falls back to zoom 0 to 22.
 - **Android region list** (#123). `RegionRepository` reads `regions_metadata.json` on first use, whichever
   call comes first: `loadAll`, a change, or the tile lookup's blocking `regionsForTileLookup`. So a save after
   process death no longer writes a list that holds only the new region, and the first tile requests of a
@@ -251,7 +263,7 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
 - **Waypoint categories** are stored as the shared raw value (`waterSource`) on all platforms. Android's
   Room DB v2 migrates v1 rows that held the enum name. Read stored strings with
   `WaypointCategory.fromStored`, which accepts both forms (#61).
-- **Last PRs:** #136 (Android #122), #134 (Android #129), #131 (Apple #125), #127 (Android #123), #119
+- **Last PRs:** the Apple #135 PR, #136 (Android #122), #134 (Android #129), #131 (Apple #125), #127 (Android #123), #119
   (Android shared tile lookup), #118 (Android parallel tile download), #116 (#115), #114 (#112, #113), #111
   (#110, #105 part 3), #109 (#107), #108 (Android #102), #106 (#104, #105 parts 1–2), #103 (Android #77, Apple
   #80), #101 (Android #100), #99 (Android #72), #97 (Apple #84, #86), #96 (Android #95), #94 (Apple #91, #93),
@@ -260,11 +272,11 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
   #65), #64 (Apple invalid altitudes, #63).
 - **User manuals** for all four platforms are in `docs/user/` (commit `0913fe4`).
 
-## Baseline (checked 2026-12-25; Xcode 27.3)
+## Baseline (checked 2026-12-27; Xcode 27.3)
 
 | Gate | Command (see `.claude/skills/nextsession/SKILL.md`) | Result |
 |---|---|---|
-| iOS tests (`OpenHikerTests`) | `xcodebuild test … -scheme OpenHiker` on `iPhone 17,OS=27.0` | **172/172 pass** (2026-12-25) |
+| iOS tests (`OpenHikerTests`) | `xcodebuild test … -scheme OpenHiker` on `iPhone 17,OS=27.0` | **198/198 pass** (2026-12-27) |
 | watchOS build | `… -scheme 'OpenHiker Watch App'` on `Apple Watch Ultra 3 (49mm),OS=26.5` | builds |
 | macOS build | `… -scheme 'OpenHiker macOS' -destination 'platform=macOS'` | builds |
 | Android tests | `cd OpenHikerAndroid && ./gradlew test --continue` | all pass (`:core` 354/354, `:app` 343/343 per variant; 2026-12-26) |
@@ -334,11 +346,8 @@ and WeatherKit framework build files kept Xcode-generated IDs (`6F81…`), not t
   UUID) and `WatchConnectivityManager` ("MBTiles file not found"); the watch offers Rename on regions it
   does not store.
 - #133: watchOS: `WatchConnectivityReceiver`'s region list handling has no tests (no watchOS test target).
-- #135: Apple region download (`TileDownloader`, iOS and macOS): no retry. A tile that is not a 200 is
-  dropped without a count or a message, and one network error ends the whole download and leaves an
-  unlisted `.mbtiles` file. Port Android's policy (#122).
-- #137: Android region download: each tile decides alone, so a server that asks for a pause is not left alone
-  by the download as a whole, and the user is not told why tiles failed.
+- #137: Android and Apple region download: each tile decides alone, so a server that asks for a pause is not
+  left alone by the download as a whole, and the user is not told why tiles failed.
 - #23: Android service and ViewModel test coverage. Pattern for a ViewModel whose collaborators need a
   Context: an `internal` constructor that takes their flows and functions, and an `@Inject` constructor
   that passes them in (`SyncStatusViewModel`, tested in `SyncStatusViewModelTest`). Register test

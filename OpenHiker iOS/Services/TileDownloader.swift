@@ -22,6 +22,34 @@ import UIKit
 import AppKit
 #endif
 
+/// A region's tiles, downloaded by ``TileDownloader`` and written to an MBTiles file.
+struct RegionTileDownload: Sendable {
+    /// The MBTiles file.
+    let fileURL: URL
+    /// How many tiles the region has.
+    let totalTiles: Int
+    /// How many of them are in the file.
+    let storedTiles: Int
+
+    /// Tells the user how many tiles are missing, or `nil` if the file holds them all.
+    var missingTilesNote: String? {
+        guard storedTiles < totalTiles else { return nil }
+        return "\(totalTiles - storedTiles) of \(totalTiles) map tiles could not be downloaded."
+    }
+}
+
+/// Why ``TileDownloader`` could not download a region, apart from network and file errors.
+enum TileDownloadError: Error, LocalizedError {
+    /// The server delivered none of the region's tiles.
+    case noTiles(total: Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .noTiles(let total): return "None of the \(total) map tiles could be downloaded."
+        }
+    }
+}
+
 /// Downloads map tiles from OpenStreetMap-compatible tile servers and packages them
 /// into MBTiles (SQLite) databases for offline use on Apple Watch.
 ///
@@ -35,14 +63,22 @@ import AppKit
 /// 1. Calculate required tiles from the bounding box and zoom levels
 /// 2. Create an MBTiles database via ``WritableTileStore``
 /// 3. Download tiles in batches of 150, checking the local cache first
-/// 4. Insert downloaded tiles into the MBTiles database
-/// 5. Report progress via the callback after each tile
+/// 4. Try a failed tile again if the answer may change (see
+///    ``tileRetryDelay(attempt:status:retryAfter:)``), else leave it out and count it
+/// 5. Insert downloaded tiles into the MBTiles database
+/// 6. Report progress via the callback after each tile
 actor TileDownloader {
     /// The URL session configured for tile downloads with rate limiting.
     private let session: URLSession
 
     /// Local file cache directory for downloaded tiles, avoiding re-downloads.
     private let cacheDirectory: URL
+
+    /// The folder that holds the `regions` folder.
+    private let documentsDirectory: URL
+
+    /// Waits the given number of seconds before a tile is asked for again.
+    private let sleep: @Sendable (TimeInterval) async throws -> Void
 
     /// Supported tile server configurations.
     ///
@@ -119,6 +155,37 @@ actor TileDownloader {
     /// Cache hits bypass this throttle entirely.
     private static let minRequestIntervalNs: UInt64 = 50_000_000
 
+    /// How many attempts a tile gets before it is given up, the first included.
+    private static let maxTileAttempts = 4
+
+    /// Wait after a tile's first failed attempt, in seconds. Doubles with each further attempt.
+    private static let initialBackoff: TimeInterval = 2
+
+    /// Longest wait before a tile's next attempt, in seconds. A tile that needs a longer one
+    /// is given up.
+    private static let maxRetryWait: TimeInterval = 60
+
+    /// The HTTP statuses of a successful answer (2xx).
+    private static let httpSuccess = 200...299
+
+    /// HTTP 408 Request Timeout: the server gave up waiting for the request.
+    private static let httpRequestTimeout = 408
+
+    /// HTTP 429 Too Many Requests: the server asks the client to slow down.
+    private static let httpTooManyRequests = 429
+
+    /// First HTTP status of the server-error range (5xx).
+    private static let httpServerErrorMin = 500
+
+    /// Reads the date form of `Retry-After`, such as "Thu, 01 Jan 1970 00:01:30 GMT".
+    private static let httpDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "GMT")
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        return formatter
+    }()
+
     /// The instant at which the next network request is allowed to fire.
     ///
     /// Used as a reservation cursor for per-request rate limiting: each caller
@@ -126,18 +193,21 @@ actor TileDownloader {
     /// callers stagger onto distinct slots rather than all reading a stale value.
     private var nextRequestSlot: ContinuousClock.Instant = .now
 
-    /// Creates a new tile downloader with a configured URL session and cache directory.
+    /// The session configuration for tile requests.
     ///
-    /// The URL session is configured with:
     /// - Maximum 6 connections per host (up to 18 effective with 3-subdomain rotation)
-    /// - 30-second request timeout, 300-second resource timeout
+    /// - 30-second request timeout, 300-second resource timeout. Without a connection a
+    ///   request waits for one until the resource timeout.
     /// - A User-Agent header identifying this app (required by OSM tile usage policy)
-    init() {
+    /// - No HTTP cache: the retry of an empty tile must reach the server, and the tiles are
+    ///   kept in `TileCache` anyway
+    static func makeSessionConfiguration() -> URLSessionConfiguration {
         let config = URLSessionConfiguration.default
         config.httpMaximumConnectionsPerHost = 6
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 300
         config.waitsForConnectivity = true
+        config.urlCache = nil
 
         // Set a proper User-Agent as required by OSM tile usage policy
         #if os(macOS)
@@ -148,14 +218,68 @@ actor TileDownloader {
         config.httpAdditionalHeaders = [
             "User-Agent": userAgent
         ]
+        return config
+    }
 
-        self.session = URLSession(configuration: config)
+    /// Creates a tile downloader. The app uses the defaults; tests pass their own values.
+    ///
+    /// - Parameters:
+    ///   - configuration: Configuration of the URL session for the tile requests.
+    ///   - documentsDirectory: The folder that holds the `regions` folder.
+    ///   - cachesDirectory: The folder that holds the `TileCache` folder.
+    ///   - sleep: Waits the given number of seconds before a tile is asked for again.
+    init(
+        configuration: URLSessionConfiguration = TileDownloader.makeSessionConfiguration(),
+        documentsDirectory: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!,
+        cachesDirectory: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!,
+        sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
+    ) {
+        self.session = URLSession(configuration: configuration)
+        self.documentsDirectory = documentsDirectory
+        self.cacheDirectory = cachesDirectory.appendingPathComponent("TileCache", isDirectory: true)
+        self.sleep = sleep
+    }
 
-        // Cache directory
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
-        self.cacheDirectory = caches.appendingPathComponent("TileCache", isDirectory: true)
+    /// Decides whether a tile request that failed is tried again, and after how long.
+    ///
+    /// Same policy as Android's `tileRetryDelayMs` (#122). Tried again: a request that got no
+    /// answer (a network error), an empty tile (a 2xx status), 408, 429 and every 5xx. Any
+    /// other status is the server's final word, for example 404 for a zoom level it does not
+    /// offer. Asking again would only add load.
+    ///
+    /// The wait doubles with each attempt, starting at ``initialBackoff``. A longer wait that
+    /// the server asked for replaces it. A tile that would have to wait longer than
+    /// ``maxRetryWait`` is given up, because it would hold up its whole batch.
+    ///
+    /// - Parameters:
+    ///   - attempt: Zero-based number of the attempt that just failed.
+    ///   - status: HTTP status of the answer, or `nil` if the request got no answer.
+    ///   - retryAfter: The wait the server asked for in seconds, or `nil` if it named none.
+    /// - Returns: Seconds to wait before the next attempt, or `nil` to give the tile up.
+    static func tileRetryDelay(attempt: Int, status: Int?, retryAfter: TimeInterval?) -> TimeInterval? {
+        guard attempt < maxTileAttempts - 1 else { return nil }
+        if let status {
+            let mayChange = httpSuccess.contains(status) || status == httpRequestTimeout
+                || status == httpTooManyRequests || status >= httpServerErrorMin
+            guard mayChange else { return nil }
+        }
+        let wait = max(initialBackoff * pow(2, Double(attempt)), retryAfter ?? 0)
+        return wait <= maxRetryWait ? wait : nil
+    }
 
-        try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+    /// Reads how long the server asks the client to wait from the `Retry-After` header, which
+    /// holds either a number of seconds or an HTTP date.
+    ///
+    /// - Parameters:
+    ///   - response: The server's answer.
+    ///   - now: The current time, for the date form.
+    /// - Returns: The wait in seconds, never negative, or `nil` if the header is missing or
+    ///   cannot be read.
+    static func retryAfter(in response: HTTPURLResponse, now: Date) -> TimeInterval? {
+        guard let value = response.value(forHTTPHeaderField: "Retry-After") else { return nil }
+        let wait = Int(value).map(TimeInterval.init)
+            ?? httpDateFormatter.date(from: value)?.timeIntervalSince(now)
+        return wait.map { max($0, 0) }
     }
 
     /// Downloads all tiles for a region and writes them into an MBTiles database.
@@ -164,24 +288,29 @@ actor TileDownloader {
     /// Individual network requests are throttled to ~20/sec to avoid overloading tile
     /// servers, while cache hits proceed at full speed. Progress is reported after each tile.
     ///
+    /// A tile the server does not deliver is left out of the file and counted. The download
+    /// fails if it gets no tile at all, or if no request of a batch gets an answer, because
+    /// the network is then gone. A download that fails or is cancelled deletes its file; the
+    /// tiles it fetched stay in the cache, so the next download does not fetch them again.
+    ///
     /// - Parameters:
     ///   - request: The ``RegionSelectionRequest`` specifying the area and zoom levels.
     ///   - server: The tile server to download from. Defaults to `.osmTopo`.
     ///   - progress: A callback invoked after each tile to report download progress.
-    /// - Returns: The file URL of the completed MBTiles database.
-    /// - Throws: Errors from file system operations, database writes, or network failures.
+    /// - Returns: The MBTiles file, and how many of the region's tiles it holds.
+    /// - Throws: ``TileDownloadError``, `CancellationError`, the `URLError` of a network
+    ///   outage, or errors from file system operations and database writes.
     func downloadRegion(
         _ request: RegionSelectionRequest,
         server: TileServer = .osmTopo,
         progress: @escaping (RegionDownloadProgress) -> Void
-    ) async throws -> URL {
+    ) async throws -> RegionTileDownload {
         let regionId = UUID()
         let tileRanges = request.boundingBox.tileRanges(zoomLevels: request.zoomLevels)
         let totalTiles = tileRanges.reduce(0) { $0 + $1.tileCount }
 
         // Create output MBTiles file
-        let documentsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        let regionsDir = documentsDir.appendingPathComponent("regions", isDirectory: true)
+        let regionsDir = documentsDirectory.appendingPathComponent("regions", isDirectory: true)
         try FileManager.default.createDirectory(at: regionsDir, withIntermediateDirectories: true)
 
         let mbtilesPath = regionsDir.appendingPathComponent("\(regionId.uuidString).mbtiles").path
@@ -198,6 +327,11 @@ actor TileDownloader {
         ]
 
         let tileStore = try WritableTileStore(path: mbtilesPath, metadata: metadata)
+        var isFinished = false
+        defer {
+            tileStore.close()
+            if !isFinished { Self.deleteFile(atPath: mbtilesPath) }
+        }
 
         var downloadedCount = 0
         var currentZoom = request.zoomLevels.lowerBound
@@ -226,15 +360,26 @@ actor TileDownloader {
             try tileStore.beginTransaction()
 
             for batch in tiles.chunked(into: batchSize) {
-                try await withThrowingTaskGroup(of: (TileCoordinate, Data)?.self) { group in
+                // Whether the server answered any request of this batch, and the last error
+                // of a tile that got no answer
+                var serverAnswered = false
+                var networkError: Error?
+
+                try await withThrowingTaskGroup(of: (TileCoordinate, TileOutcome).self) { group in
                     for tile in batch {
                         group.addTask {
-                            try await self.downloadTile(tile, server: server)
+                            (tile, try await self.downloadTile(tile, server: server))
                         }
                     }
 
-                    for try await result in group {
-                        if let (tile, data) = result {
+                    for try await (tile, outcome) in group {
+                        switch outcome {
+                        case .refused:
+                            serverAnswered = true
+                        case .noAnswer(let error):
+                            networkError = error
+                        case .tile(let data, let fromCache):
+                            if !fromCache { serverAnswered = true }
                             try tileStore.insertTile(tile, data: data)
                             downloadedCount += 1
                             tilesSinceCommit += 1
@@ -250,6 +395,10 @@ actor TileDownloader {
                     }
                 }
 
+                // Cached tiles make no request that would notice a cancel
+                try Task.checkCancellation()
+                if let networkError, !serverAnswered { throw networkError }
+
                 // Periodic commit to keep WAL journal small
                 if tilesSinceCommit >= commitInterval {
                     try tileStore.commitTransaction()
@@ -261,7 +410,11 @@ actor TileDownloader {
             try tileStore.commitTransaction()
         }
 
-        tileStore.close()
+        if downloadedCount < totalTiles {
+            print("Region \(regionId): \(totalTiles - downloadedCount) of \(totalTiles) tiles could not be downloaded")
+        }
+        guard downloadedCount > 0 else { throw TileDownloadError.noTiles(total: totalTiles) }
+        isFinished = true
 
         progress(RegionDownloadProgress(
             regionId: regionId,
@@ -271,7 +424,19 @@ actor TileDownloader {
             status: .completed
         ))
 
-        return URL(fileURLWithPath: mbtilesPath)
+        return RegionTileDownload(
+            fileURL: URL(fileURLWithPath: mbtilesPath), totalTiles: totalTiles, storedTiles: downloadedCount
+        )
+    }
+
+    /// Deletes the file of a download that did not finish. Nothing lists such a file, so it
+    /// would only take up space.
+    private static func deleteFile(atPath path: String) {
+        do {
+            try FileManager.default.removeItem(atPath: path)
+        } catch {
+            print("Cannot delete the unfinished region file \(path): \(error.localizedDescription)")
+        }
     }
 
     /// Enforces minimum spacing between network requests to avoid overloading tile servers.
@@ -293,55 +458,111 @@ actor TileDownloader {
         }
     }
 
-    /// Downloads a single tile from the server, checking the local cache first.
+    /// What became of one tile of a region.
+    private enum TileOutcome: Sendable {
+        /// The tile's image data.
+        case tile(Data, fromCache: Bool)
+        /// Given up: the server's last answer was not a tile.
+        case refused
+        /// Given up: the last request got no answer.
+        case noAnswer(Error)
+    }
+
+    /// Gets a single tile from the local cache or else from the server.
     ///
-    /// Cache hits return immediately without rate limiting. Network requests are
-    /// throttled via ``throttleIfNeeded()`` to maintain polite request rates.
-    /// Subdomain rotation is used via ``TileServer/tileURL(for:)`` to distribute
-    /// load and increase effective concurrency.
+    /// Cache hits return immediately without rate limiting. A tile from the server is added
+    /// to the cache. An empty cache file counts as missing: versions before #135 cached empty
+    /// answers.
     ///
     /// - Parameters:
     ///   - tile: The ``TileCoordinate`` specifying zoom, column, and row.
     ///   - server: The ``TileServer`` to download from.
-    /// - Returns: A tuple of the tile coordinate and its PNG data, or `nil` if the download failed.
-    /// - Throws: Network errors from the URL session.
-    private func downloadTile(_ tile: TileCoordinate, server: TileServer) async throws -> (TileCoordinate, Data)? {
-        // Check cache first — no rate limiting needed for cached tiles
+    /// - Returns: The tile, or why it was given up.
+    /// - Throws: `CancellationError` if the download was cancelled.
+    private func downloadTile(_ tile: TileCoordinate, server: TileServer) async throws -> TileOutcome {
         let cacheFile = cacheDirectory
             .appendingPathComponent(server.rawValue)
             .appendingPathComponent("\(tile.z)")
             .appendingPathComponent("\(tile.x)")
             .appendingPathComponent("\(tile.y).png")
 
-        if FileManager.default.fileExists(atPath: cacheFile.path),
-           let cachedData = try? Data(contentsOf: cacheFile) {
-            return (tile, cachedData)
+        if let cachedData = try? Data(contentsOf: cacheFile), !cachedData.isEmpty {
+            return .tile(cachedData, fromCache: true)
         }
-
-        // Throttle network requests to avoid overloading the tile server
-        try await throttleIfNeeded()
 
         // Build URL with subdomain rotation for load distribution
         guard let url = server.tileURL(for: tile) else {
-            return nil
+            print("No URL for tile \(tile) of \(server.rawValue)")
+            return .refused
         }
 
-        // Download
-        let (data, response) = try await session.data(from: url)
-
-        guard let httpResponse = response as? HTTPURLResponse,
-              httpResponse.statusCode == 200 else {
-            return nil
+        let outcome = try await fetchTile(from: url)
+        if case .tile(let data, _) = outcome {
+            do {
+                try FileManager.default.createDirectory(
+                    at: cacheFile.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try data.write(to: cacheFile, options: .atomic)
+            } catch {
+                // The region still gets the tile; only the next download has to fetch it again
+                print("Cannot cache tile \(url): \(error.localizedDescription)")
+            }
         }
+        return outcome
+    }
 
-        // Cache the tile
-        try? FileManager.default.createDirectory(
-            at: cacheFile.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try? data.write(to: cacheFile)
+    /// Fetches one tile from the server, trying again as
+    /// ``tileRetryDelay(attempt:status:retryAfter:)`` allows.
+    ///
+    /// Every attempt is throttled via ``throttleIfNeeded()``. No attempt starts once the tile
+    /// has taken as long as one request may take (the session's resource timeout). Without a
+    /// connection a request waits that long for one, so an outage is reported after one such
+    /// wait and not after four.
+    ///
+    /// - Parameter url: The tile's URL.
+    /// - Returns: The tile, or why it was given up.
+    /// - Throws: `CancellationError` if the download was cancelled.
+    private func fetchTile(from url: URL) async throws -> TileOutcome {
+        // shortcut: each tile decides alone, so a server that asks for a long pause still gets
+        // one request per remaining tile; pause or stop the whole download with #137.
+        let deadline = ContinuousClock.now + .seconds(session.configuration.timeoutIntervalForResource)
+        var attempt = 0
+        while true {
+            try await throttleIfNeeded()
 
-        return (tile, data)
+            var status: Int?
+            var serverWait: TimeInterval?
+            let outcome: TileOutcome
+            let failure: String
+            do {
+                let (data, response) = try await session.data(from: url)
+                let httpResponse = response as? HTTPURLResponse
+                status = httpResponse?.statusCode
+                if let status, Self.httpSuccess.contains(status), !data.isEmpty {
+                    return .tile(data, fromCache: false)
+                }
+                serverWait = httpResponse.flatMap { Self.retryAfter(in: $0, now: Date()) }
+                outcome = .refused
+                failure = "HTTP \(status ?? 0), \(data.count) bytes"
+                    + (serverWait.map { ", server asks for a wait of \($0) s" } ?? "")
+            } catch {
+                // URLSession reports a cancelled task as a URLError
+                try Task.checkCancellation()
+                outcome = .noAnswer(error)
+                failure = error.localizedDescription
+            }
+
+            guard ContinuousClock.now < deadline,
+                  let wait = Self.tileRetryDelay(attempt: attempt, status: status, retryAfter: serverWait)
+            else {
+                print("Tile \(url) given up after \(attempt + 1) attempt(s): \(failure)")
+                return outcome
+            }
+            print("Tile \(url): \(failure); trying again in \(wait) s")
+            try await sleep(wait)
+            attempt += 1
+        }
     }
 
     /// Estimates the download size in bytes for a region request.

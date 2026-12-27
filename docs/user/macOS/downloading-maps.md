@@ -43,6 +43,11 @@ A **side panel** (300pt wide) appears with download options:
 
 Click **Download** to begin. A progress overlay shows the percentage complete.
 
+A tile that fails is asked for again up to three times. If some tiles still cannot be had, the region is
+saved without them, and an alert says how many are missing. If the network is gone or no tile arrives at
+all, the download stops and an alert says why. Start it again when you are back online: the tiles already
+fetched are kept, so only the rest is downloaded.
+
 ## After Download
 
 The region appears in the **Downloaded** section. You can:
