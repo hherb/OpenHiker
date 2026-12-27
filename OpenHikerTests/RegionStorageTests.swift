@@ -391,4 +391,66 @@ final class RegionStorageTests: XCTestCase {
 
         XCTAssertEqual(storage.regions.map(\.name), ["C"])
     }
+
+    // MARK: - Saving a downloaded region (#140)
+
+    /// Creates the map file and the routing database of a region whose download just ended.
+    private func makeDownloadedFiles(for region: Region, in storage: RegionStorage) throws -> [URL] {
+        let routing = storage.routingDbURL(for: region)
+        try Data("graph".utf8).write(to: routing)
+        return [try makeMBTiles(for: region, in: storage), routing]
+    }
+
+    /// Whether any of the files is still on disk.
+    private func anyExists(_ files: [URL]) -> Bool {
+        files.contains { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    /// A downloaded region that is added to the list keeps its files.
+    func testDownloadedRegionIsListedAndKeepsItsFiles() throws {
+        let storage = RegionStorage(documentsDirectory: tempDir)
+        let downloaded = region("Downloaded")
+        let files = try makeDownloadedFiles(for: downloaded, in: storage)
+
+        try storage.saveDownloadedRegion(downloaded)
+
+        XCTAssertEqual(storage.regions.map(\.id), [downloaded.id])
+        XCTAssertTrue(files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+    }
+
+    /// A downloaded region that cannot be added to the list loses its files: nothing would
+    /// list them, so the app could never delete them.
+    func testDownloadedRegionThatCannotBeListedLosesItsFiles() throws {
+        let storage = RegionStorage(documentsDirectory: tempDir)
+        let downloaded = region("Downloaded")
+        let files = try makeDownloadedFiles(for: downloaded, in: storage)
+        try garbage.write(to: listURL)
+
+        XCTAssertThrowsError(try storage.saveDownloadedRegion(downloaded)) { error in
+            guard case RegionListError.unreadable = error else {
+                return XCTFail("Expected .unreadable, got \(error)")
+            }
+        }
+
+        XCTAssertFalse(anyExists(files))
+        XCTAssertEqual(try Data(contentsOf: listURL), garbage)
+    }
+
+    /// A download that was cancelled before its region was listed is not listed, and loses
+    /// its files. On the main actor, so the task below starts only after its cancel.
+    @MainActor
+    func testCancelledDownloadIsNotListedAndLosesItsFiles() async throws {
+        let storage = RegionStorage(documentsDirectory: tempDir)
+        let downloaded = region("Downloaded")
+        let files = try makeDownloadedFiles(for: downloaded, in: storage)
+
+        let save = Task { @MainActor in try storage.saveDownloadedRegion(downloaded) }
+        save.cancel()
+        let result = await save.result
+
+        XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertFalse(anyExists(files))
+        XCTAssertTrue(storage.regions.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: listURL.path))
+    }
 }

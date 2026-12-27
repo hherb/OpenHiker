@@ -186,6 +186,31 @@ class RegionStorage: ObservableObject {
         }
     }
 
+    /// Adds a region whose download just ended to the list, or deletes its files (#140).
+    ///
+    /// Every download ends with this step. A region that is not on the list cannot be
+    /// deleted in the app, so its map file and routing database must not stay behind
+    /// when the save fails (a full disk after a large download is the likely case).
+    ///
+    /// The step also checks whether the download's task was cancelled, because the
+    /// routing build before it swallows a cancel. Call it on the main actor from a
+    /// download the user can cancel: the cancel button runs there too, so a cancel
+    /// comes either before this step, and nothing is saved, or after it.
+    ///
+    /// - Parameter region: The downloaded region; its files are already in `regions/`.
+    /// - Throws: `CancellationError`, or as ``saveRegion(_:)``. The region is then not on
+    ///   the list and its files are deleted. A file that cannot be deleted is only
+    ///   logged: the error thrown is the reason the region was not saved.
+    func saveDownloadedRegion(_ region: Region) throws {
+        do {
+            try Task.checkCancellation()
+            try saveRegion(region)
+        } catch {
+            _ = deleteFiles(of: region)
+            throw error
+        }
+    }
+
     /// Renames a region and persists the change to disk.
     ///
     /// Only the name of the stored region changes: `region` may be an older copy (the one
@@ -249,6 +274,19 @@ class RegionStorage: ObservableObject {
             all.removeAll { $0.id == region.id }
         }
 
+        if let failure = deleteFiles(of: region) {
+            throw RegionDeleteError.filesNotDeleted(
+                regionName: region.name,
+                reason: failure.localizedDescription
+            )
+        }
+    }
+
+    /// Deletes a region's map file and routing database, and logs each failure.
+    ///
+    /// - Parameter region: The region whose files are deleted. It need not be on the list.
+    /// - Returns: The first failure, or `nil` when no file is left.
+    private func deleteFiles(of region: Region) -> Error? {
         let files = [
             regionsDirectory.appendingPathComponent(region.mbtilesFilename),
             regionsDirectory.appendingPathComponent(region.routingDbFilename)
@@ -264,12 +302,7 @@ class RegionStorage: ObservableObject {
                 firstFailure = firstFailure ?? error
             }
         }
-        if let firstFailure {
-            throw RegionDeleteError.filesNotDeleted(
-                regionName: region.name,
-                reason: firstFailure.localizedDescription
-            )
-        }
+        return firstFailure
     }
 
     /// Deletes regions at the specified index offsets from the ``regions`` array.

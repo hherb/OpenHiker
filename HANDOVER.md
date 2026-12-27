@@ -42,7 +42,10 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
   returns a `RegionTileDownload`: the file, `totalTiles`, `storedTiles` (now the region's tile count) and
   `missingTilesNote`, which the three download screens show as a "Map Incomplete" alert. A tile request from
   the watch only logs it (#82). A download that fails or is cancelled deletes its file; its tiles stay in
-  `TileCache`. Two rules Android does not have, because the session waits up to 300 s for a connection
+  `TileCache`. The four download callers end with `RegionStorage.saveDownloadedRegion` (#140): it checks for a
+  cancel, saves the region, and deletes the map file and the routing database if either fails, as Android does.
+  So a cancel during the routing build on the iOS map screen saves nothing. A P2P receive still uses
+  `saveRegion` (#130). Two rules Android does not have, because the session waits up to 300 s for a connection
   (`waitsForConnectivity`). A request that took that long waited in vain for a connection and is the tile's
   last (`waitedForConnection`); one that seems to have taken over 360 s was held up by a suspended app and is
   tried again. A batch (up to 150 tiles) in which no request got an answer ends the download with the network
@@ -51,9 +54,9 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
   `URLProtocol` stub behind the app's own session configuration). Found on the way: `WritableTileStore` bound
   strings SQLite read after they were freed, so region files made on iOS and macOS before this fix hold
   damaged `metadata` (name, zoom range, bounds). Their tiles are fine; the route planner then falls back to
-  zoom 0 to 22. Open from the review of PR #138: the download stops while the phone is locked (#139), a save
-  that fails after the download leaves its file behind (#140), an incomplete watch-requested map is sent
-  again (#141), and a 2xx answer that is no image is stored as a tile (#142).
+  zoom 0 to 22. Open from the review of PR #138: the download stops while the phone is locked (#139), an
+  incomplete watch-requested map is sent again (#141), and a 2xx answer that is no image is stored as a tile
+  (#142).
 - **Android region list** (#123). `RegionRepository` reads `regions_metadata.json` on first use, whichever
   call comes first: `loadAll`, a change, or the tile lookup's blocking `regionsForTileLookup`. So a save after
   process death no longer writes a list that holds only the new region, and the first tile requests of a
@@ -268,20 +271,20 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
 - **Waypoint categories** are stored as the shared raw value (`waterSource`) on all platforms. Android's
   Room DB v2 migrates v1 rows that held the enum name. Read stored strings with
   `WaypointCategory.fromStored`, which accepts both forms (#61).
-- **Last PRs:** #138 (Apple #135), #136 (Android #122), #134 (Android #129), #131 (Apple #125), #127 (Android #123), #119
-  (Android shared tile lookup), #118 (Android parallel tile download), #116 (#115), #114 (#112, #113), #111
-  (#110, #105 part 3), #109 (#107), #108 (Android #102), #106 (#104, #105 parts 1–2), #103 (Android #77, Apple
-  #80), #101 (Android #100), #99 (Android #72), #97 (Apple #84, #86), #96 (Android #95), #94 (Apple #91, #93),
-  #92 (Apple #89), #88 (Apple #85), #83 (Apple #78, #81), #79 (Apple #75), #76 (Android #74), #73 (Android
-  #68), #70 (#61 plus Android sync of saved routes and waypoints; fixes #69), #67 (Android waypoint altitude,
-  #65), #64 (Apple invalid altitudes, #63).
+- **Last PRs:** #143 (Apple #140), #138 (Apple #135), #136 (Android #122), #134 (Android #129), #131 (Apple
+  #125), #127 (Android #123), #119 (Android shared tile lookup), #118 (Android parallel tile download), #116
+  (#115), #114 (#112, #113), #111 (#110, #105 part 3), #109 (#107), #108 (Android #102), #106 (#104, #105
+  parts 1–2), #103 (Android #77, Apple #80), #101 (Android #100), #99 (Android #72), #97 (Apple #84, #86), #96
+  (Android #95), #94 (Apple #91, #93), #92 (Apple #89), #88 (Apple #85), #83 (Apple #78, #81), #79 (Apple
+  #75), #76 (Android #74), #73 (Android #68), #70 (#61 plus Android sync of saved routes and waypoints; fixes
+  #69), #67 (Android waypoint altitude, #65), #64 (Apple invalid altitudes, #63).
 - **User manuals** for all four platforms are in `docs/user/` (commit `0913fe4`).
 
 ## Baseline (checked 2026-12-27; Xcode 27.3)
 
 | Gate | Command (see `.claude/skills/nextsession/SKILL.md`) | Result |
 |---|---|---|
-| iOS tests (`OpenHikerTests`) | `xcodebuild test … -scheme OpenHiker` on `iPhone 17,OS=27.0` | **203/203 pass** (2026-12-27) |
+| iOS tests (`OpenHikerTests`) | `xcodebuild test … -scheme OpenHiker` on `iPhone 17,OS=27.0` | **206/206 pass** (2026-12-27) |
 | watchOS build | `… -scheme 'OpenHiker Watch App'` on `Apple Watch Ultra 3 (49mm),OS=26.5` | builds |
 | macOS build | `… -scheme 'OpenHiker macOS' -destination 'platform=macOS'` | builds |
 | Android tests | `cd OpenHikerAndroid && ./gradlew test --continue` | all pass (`:core` 354/354, `:app` 343/343 per variant; 2026-12-26) |
