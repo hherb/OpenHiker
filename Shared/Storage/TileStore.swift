@@ -377,6 +377,9 @@ final class WritableTileStore: @unchecked Sendable {
     private let path: String
     /// Serial dispatch queue ensuring thread-safe database access
     private let queue = DispatchQueue(label: "com.openhiker.writabletilestore", qos: .userInitiated)
+    /// The C macro `SQLITE_TRANSIENT`: SQLite copies a bound value at once. Swift's pointer to
+    /// a string or a `Data` is valid only during the bind call, not until `sqlite3_step`.
+    private static let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
     /// Create a new MBTiles database at the given path.
     ///
@@ -465,11 +468,12 @@ final class WritableTileStore: @unchecked Sendable {
             sqlite3_bind_int(statement, 2, Int32(coordinate.x))
             sqlite3_bind_int(statement, 3, Int32(tmsY))
 
-            _ = data.withUnsafeBytes { ptr in
-                sqlite3_bind_blob(statement, 4, ptr.baseAddress, Int32(data.count), nil)
+            let bound = data.withUnsafeBytes { ptr in
+                sqlite3_bind_blob(statement, 4, ptr.baseAddress, Int32(data.count), Self.sqliteTransient)
             }
 
-            guard sqlite3_step(statement) == SQLITE_DONE else {
+            // A tile whose data could not be bound would be stored as NULL
+            guard bound == SQLITE_OK, sqlite3_step(statement) == SQLITE_DONE else {
                 throw TileStoreError.databaseError(String(cString: sqlite3_errmsg(db)))
             }
         }
@@ -545,8 +549,8 @@ final class WritableTileStore: @unchecked Sendable {
             }
             defer { sqlite3_finalize(statement) }
 
-            sqlite3_bind_text(statement, 1, name, -1, nil)
-            sqlite3_bind_text(statement, 2, value, -1, nil)
+            sqlite3_bind_text(statement, 1, name, -1, Self.sqliteTransient)
+            sqlite3_bind_text(statement, 2, value, -1, Self.sqliteTransient)
 
             guard sqlite3_step(statement) == SQLITE_DONE else {
                 throw TileStoreError.databaseError(String(cString: sqlite3_errmsg(db)))

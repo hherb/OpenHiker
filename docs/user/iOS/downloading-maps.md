@@ -61,6 +61,12 @@ After selecting your region:
 - You can continue using the app while downloading
 - Downloads can be cancelled if needed
 
+A tile that fails because of the network or a busy server is asked for again up to three times. If some
+tiles still cannot be had, the region is saved without them, and an alert says how many are missing. If
+the network is gone or no tile arrives at all, the download stops and an alert says why. Without a
+connection this can take up to five minutes. Start the download again when you are back online: the
+tiles already fetched are kept, so only the rest is downloaded.
+
 ## After Download
 
 Your region appears in the **Downloaded** tab. From there you can:

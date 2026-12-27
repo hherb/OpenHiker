@@ -68,6 +68,9 @@ struct RegionSelectorView: View {
     /// Why the most recent download failed, shown in an alert; `nil` when no alert is due.
     @State private var downloadError: Error?
 
+    /// How many tiles the last download could not get, shown in an alert; `nil` when none are missing.
+    @State private var missingTilesNote: String?
+
     /// The minimum zoom level for tile downloads.
     @State private var minZoom: Int = 12
 
@@ -405,6 +408,17 @@ struct RegionSelectorView: View {
             } message: {
                 Text(downloadError?.localizedDescription ?? "")
             }
+            .alert(
+                "Map Incomplete",
+                isPresented: Binding(
+                    get: { missingTilesNote != nil },
+                    set: { if !$0 { missingTilesNote = nil } }
+                )
+            ) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(missingTilesNote ?? "")
+            }
             .sheet(isPresented: $showSearchSheet) {
                 LocationSearchSheet(
                     searchCompleter: searchCompleter,
@@ -649,9 +663,7 @@ struct RegionSelectorView: View {
                 // Fail before downloading: a region cannot be added to a list that cannot be read (#125)
                 try regionStorage.loadRegionsOrThrow()
 
-                var totalTiles = 0
-                let mbtilesURL = try await tileDownloader.downloadRegion(request, server: selectedTileServer) { progress in
-                    totalTiles = progress.totalTiles
+                let download = try await tileDownloader.downloadRegion(request, server: selectedTileServer) { progress in
                     Task { @MainActor in
                         self.downloadProgress = progress
                     }
@@ -662,8 +674,8 @@ struct RegionSelectorView: View {
                 if request.includeRoutingData {
                     routingDataBuilt = await buildRoutingGraph(
                         boundingBox: boundingBox,
-                        mbtilesURL: mbtilesURL,
-                        totalTiles: totalTiles
+                        mbtilesURL: download.fileURL,
+                        totalTiles: download.storedTiles
                     )
                 }
 
@@ -671,8 +683,8 @@ struct RegionSelectorView: View {
                     // Save the region to storage
                     let region = regionStorage.createRegion(
                         from: request,
-                        mbtilesURL: mbtilesURL,
-                        tileCount: totalTiles,
+                        mbtilesURL: download.fileURL,
+                        tileCount: download.storedTiles,
                         hasRoutingData: routingDataBuilt
                     )
                     try regionStorage.saveRegion(region)
@@ -680,12 +692,13 @@ struct RegionSelectorView: View {
                     // Transfer to watch if connected
                     if watchConnectivity.isPaired {
                         let metadata = regionStorage.metadata(for: region)
-                        watchConnectivity.transferMBTilesFile(at: mbtilesURL, metadata: metadata)
+                        watchConnectivity.transferMBTilesFile(at: download.fileURL, metadata: metadata)
                     }
 
                     isDownloading = false
                     downloadProgress = nil
-                    print("Download complete: \(mbtilesURL.path)")
+                    missingTilesNote = download.missingTilesNote
+                    print("Download complete: \(download.fileURL.path)")
                 }
             } catch {
                 await MainActor.run {

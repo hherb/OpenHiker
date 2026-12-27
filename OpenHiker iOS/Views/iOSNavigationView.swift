@@ -104,6 +104,9 @@ struct iOSNavigationView: View {
     /// Whether the download error alert is showing.
     @State private var showingDownloadError = false
 
+    /// How many tiles the last download could not get, shown in an alert; `nil` when none are missing.
+    @State private var missingTilesNote: String?
+
     /// The tile downloader actor for downloading map regions.
     private let tileDownloader = TileDownloader()
 
@@ -294,6 +297,17 @@ struct iOSNavigationView: View {
                 Button("OK", role: .cancel) { downloadError = nil }
             } message: {
                 Text(downloadError?.localizedDescription ?? "Unknown error occurred.")
+            }
+            .alert(
+                "Map Incomplete",
+                isPresented: Binding(
+                    get: { missingTilesNote != nil },
+                    set: { if !$0 { missingTilesNote = nil } }
+                )
+            ) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(missingTilesNote ?? "")
             }
             .onAppear {
                 locationManager.requestPermission()
@@ -549,11 +563,9 @@ struct iOSNavigationView: View {
                 // Fail before downloading: a region cannot be added to a list that cannot be read (#125)
                 try regionStorage.loadRegionsOrThrow()
 
-                var totalTiles = 0
-                let mbtilesURL = try await tileDownloader.downloadRegion(
+                let download = try await tileDownloader.downloadRegion(
                     request, server: downloadTileServer
                 ) { progress in
-                    totalTiles = progress.totalTiles
                     Task { @MainActor in
                         self.downloadProgress = progress
                     }
@@ -564,16 +576,16 @@ struct iOSNavigationView: View {
                 if request.includeRoutingData {
                     routingDataBuilt = await buildRoutingGraph(
                         boundingBox: boundingBox,
-                        mbtilesURL: mbtilesURL,
-                        totalTiles: totalTiles
+                        mbtilesURL: download.fileURL,
+                        totalTiles: download.storedTiles
                     )
                 }
 
                 try await MainActor.run {
                     let savedRegion = regionStorage.createRegion(
                         from: request,
-                        mbtilesURL: mbtilesURL,
-                        tileCount: totalTiles,
+                        mbtilesURL: download.fileURL,
+                        tileCount: download.storedTiles,
                         hasRoutingData: routingDataBuilt
                     )
                     try regionStorage.saveRegion(savedRegion)
@@ -581,7 +593,7 @@ struct iOSNavigationView: View {
                     // Transfer to watch if connected
                     if watchConnectivity.isPaired {
                         let metadata = regionStorage.metadata(for: savedRegion)
-                        watchConnectivity.transferMBTilesFile(at: mbtilesURL, metadata: metadata)
+                        watchConnectivity.transferMBTilesFile(at: download.fileURL, metadata: metadata)
                     }
 
                     // Switch to Trails style so downloaded offline tiles are used
@@ -592,8 +604,10 @@ struct iOSNavigationView: View {
                     isDownloadingRegion = false
                     downloadProgress = nil
                     downloadTask = nil
+                    missingTilesNote = download.missingTilesNote
                 }
             } catch {
+                print("Download failed: \(error.localizedDescription)")
                 if !Task.isCancelled {
                     await MainActor.run {
                         isDownloadingRegion = false
