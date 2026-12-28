@@ -186,6 +186,12 @@ actor TileDownloader {
     /// First HTTP status of the server-error range (5xx).
     private static let httpServerErrorMin = 500
 
+    /// The eight bytes every PNG file starts with.
+    private static let pngSignature = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+
+    /// How a `Content-Type` that names an image starts, in lower case.
+    private static let imageContentTypePrefix = "image/"
+
     /// Reads the date form of `Retry-After`, such as "Thu, 01 Jan 1970 00:01:30 GMT".
     private static let httpDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -252,9 +258,10 @@ actor TileDownloader {
     /// Decides whether a tile request that failed is tried again, and after how long.
     ///
     /// Same policy as Android's `tileRetryDelayMs` (#122). Tried again: a request that got no
-    /// answer (a network error), an empty tile (a 2xx status), 408, 429 and every 5xx. Any
-    /// other status is the server's final word, for example 404 for a zoom level it does not
-    /// offer. Asking again would only add load.
+    /// answer (a network error), a 2xx answer without a tile image (see
+    /// ``isTileImage(_:contentType:)``), 408, 429 and every 5xx. Any other status is the
+    /// server's final word, for example 404 for a zoom level it does not offer. Asking again
+    /// would only add load.
     ///
     /// The wait doubles with each attempt, starting at ``initialBackoff``. A longer wait that
     /// the server asked for replaces it. A tile that would have to wait longer than
@@ -289,6 +296,25 @@ actor TileDownloader {
         let wait = Int(value).map(TimeInterval.init)
             ?? httpDateFormatter.date(from: value)?.timeIntervalSince(now)
         return wait.map { max($0, 0) }
+    }
+
+    /// Whether the body of a successful answer is a tile image.
+    ///
+    /// A server or its CDN may send an error page with status 200. Stored as a tile, it would
+    /// leave a hole in the map that never heals, because the tile cache does not expire
+    /// (#142). So the body counts as a tile only if the server calls it an image, or if it
+    /// starts like a PNG file, the format of all three tile servers. The second rule keeps
+    /// the tiles of a server that sends no `Content-Type`. Same rule as Android's
+    /// `isTileImage`.
+    ///
+    /// - Parameters:
+    ///   - data: The body of the answer.
+    ///   - contentType: The answer's `Content-Type` header, or `nil` if it has none.
+    /// - Returns: `true` if the body may be stored as a tile. Always `false` for an empty body.
+    static func isTileImage(_ data: Data, contentType: String?) -> Bool {
+        guard !data.isEmpty else { return false }
+        return contentType?.lowercased().hasPrefix(imageContentTypePrefix) == true
+            || data.starts(with: pngSignature)
     }
 
     /// Whether a failed request waited for a connection until the session gave up.
@@ -579,12 +605,14 @@ actor TileDownloader {
                 serverAnswered = true
                 let httpResponse = response as? HTTPURLResponse
                 status = httpResponse?.statusCode
-                if let status, Self.httpSuccess.contains(status), !data.isEmpty {
+                let contentType = httpResponse?.value(forHTTPHeaderField: "Content-Type")
+                if let status, Self.httpSuccess.contains(status),
+                   Self.isTileImage(data, contentType: contentType) {
                     return .tile(data, fromCache: false)
                 }
                 serverWait = httpResponse.flatMap { Self.retryAfter(in: $0, now: Date()) }
                 outcome = .refused
-                failure = "HTTP \(status ?? 0), \(data.count) bytes"
+                failure = "HTTP \(status ?? 0), \(data.count) bytes of \(contentType ?? "no content type")"
                     + (serverWait.map { ", server asks for a wait of \($0) s" } ?? "")
             } catch {
                 // URLSession reports a cancelled task as a URLError

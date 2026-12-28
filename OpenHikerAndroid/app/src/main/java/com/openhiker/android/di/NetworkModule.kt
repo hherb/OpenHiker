@@ -98,6 +98,12 @@ private const val TILE_CACHE_MAX_BYTES = 250L * 1024L * 1024L
  */
 private const val TILE_CACHE_MAX_AGE_DAYS = 30
 
+/** The eight bytes every PNG file starts with. */
+private val PNG_SIGNATURE = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+
+/** How a `Content-Type` that names an image starts. */
+private const val IMAGE_CONTENT_TYPE_PREFIX = "image/"
+
 /** Connection timeout in seconds for general HTTP calls and tile downloads. */
 private const val CONNECT_TIMEOUT_SECONDS = 30L
 
@@ -149,13 +155,34 @@ internal fun buildTileClient(
 }
 
 /**
+ * Whether the body of a successful answer to a tile request is a tile image.
+ *
+ * A server or its CDN may send an error page with status 200. Kept as a tile, it would
+ * leave a hole in the map: for 30 days in the disk cache, and for good in a downloaded
+ * region (#142). So the body counts as a tile only if the server calls it an image, or
+ * if it starts like a PNG file, the format of all three tile servers. The second rule
+ * keeps the tiles of a server that sends no `Content-Type`. Same rule as Apple's
+ * `TileDownloader.isTileImage`.
+ *
+ * @param contentType The answer's `Content-Type` header, or null if it has none.
+ * @param start The body, or at least its first eight bytes.
+ * @return True if the body may be kept as a tile. Always false for an empty body.
+ */
+internal fun isTileImage(contentType: String?, start: ByteArray): Boolean =
+    start.isNotEmpty() && (
+        contentType?.startsWith(IMAGE_CONTENT_TYPE_PREFIX, ignoreCase = true) == true ||
+            // copyOf pads a shorter body with zeros, which never equal the signature
+            start.copyOf(PNG_SIGNATURE.size).contentEquals(PNG_SIGNATURE)
+        )
+
+/**
  * Replaces a tile response's cache lifetime with the app's own.
  *
  * A tile that arrived (200) or was confirmed unchanged (304) is kept for
  * [TILE_CACHE_MAX_AGE_DAYS], whatever the server asked for. Any other answer to a
- * tile request (an empty tile, not found, rate limited, server error) is not stored at
- * all, so the next request asks the server again. Responses that are not tiles are left
- * alone.
+ * tile request (an empty tile, a page sent with status 200, not found, rate limited,
+ * server error) is not stored at all, so the next request asks the server again.
+ * Responses that are not tiles are left alone.
  *
  * @param response A response fresh from the network.
  * @param servers The tile servers whose responses are treated as tiles.
@@ -166,8 +193,12 @@ private fun withTileCacheLifetime(response: Response, servers: List<TileServer>)
     TileServer.parseTileUrl(response.request.url.toString(), servers) ?: return response
 
     val isTile = when (response.code) {
-        // Peeking also finds an empty tile whose length the server does not announce
-        HttpURLConnection.HTTP_OK -> response.peekBody(1).contentLength() > 0
+        // Peeking also finds an empty tile whose length the server does not announce,
+        // and reads no more of the tile than the check needs
+        HttpURLConnection.HTTP_OK -> isTileImage(
+            response.header("Content-Type"),
+            response.peekBody(PNG_SIGNATURE.size.toLong()).bytes()
+        )
         HttpURLConnection.HTTP_NOT_MODIFIED -> true
         else -> false
     }

@@ -21,7 +21,8 @@ looked at while choosing the region.
 - MapLibre is given a client derived from the tile HTTP client (`HttpRequestUtil.setOkHttpClient` in
   `OpenHikerApp`), so browsing shares the lookup and the cache.
 - Cached tiles are kept 30 days whatever the server asks for, an expired tile is still used when the network
-  fails or the server answers with an error, and error responses and empty tiles are never cached.
+  fails or the server answers with an error, and error responses, empty tiles and answers that are no image
+  (`isTileImage`, #142) are never cached.
 - The region download takes local tiles first, without the request rate limit (`collectTiles` in
   `TileDownloadService.kt`). A tile that is given up is left out, logged and counted: the result
   says how many tiles are missing, and a download that gets no tile at all fails and removes its files.

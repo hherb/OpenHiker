@@ -29,6 +29,7 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -59,6 +60,9 @@ class TileHttpClientTest {
     private lateinit var client: OkHttpClient
     private lateinit var tileUrl: String
 
+    /** The eight bytes every PNG file starts with, and two more. */
+    private val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2)
+
     /** Resolves every host name to this machine, so made-up subdomains reach [server]. */
     private val loopbackDns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> =
@@ -88,6 +92,7 @@ class TileHttpClientTest {
     /** A tile response the server allows to be cached for one minute, sent [ageDays] ago. */
     private fun tile(body: String, ageDays: Long = 0): MockResponse = MockResponse()
         .setBody(body)
+        .setHeader("Content-Type", "image/png")
         .setHeader("Cache-Control", "max-age=60")
         .setHeader("Date", httpDate(ageDays))
 
@@ -253,6 +258,38 @@ class TileHttpClientTest {
         assertEquals(200 to "", get())
         assertEquals(200 to "back", get())
         assertEquals(3, server.requestCount)
+    }
+
+    @Test
+    fun `a page sent with status 200 is not cached`() {
+        server.enqueue(tile("<html>error</html>").setHeader("Content-Type", "text/html"))
+        server.enqueue(tile("back"))
+
+        assertEquals(200 to "<html>error</html>", get())
+        assertEquals(200 to "back", get())
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun `an answer the server calls an image is a tile`() {
+        assertTrue(isTileImage("image/jpeg", byteArrayOf(1, 2, 3)))
+        assertTrue(isTileImage("IMAGE/PNG", byteArrayOf(1, 2, 3)))
+    }
+
+    @Test
+    fun `an answer that starts like a PNG file is a tile whatever the server calls it`() {
+        assertTrue(isTileImage(null, png))
+        assertTrue(isTileImage("application/octet-stream", png))
+    }
+
+    @Test
+    fun `a page, a cut-off PNG signature and an empty answer are not tiles`() {
+        val page = "<html>error</html>".toByteArray()
+        assertFalse(isTileImage("text/html; charset=utf-8", page))
+        assertFalse(isTileImage("application/json", page))
+        assertFalse(isTileImage(null, page))
+        assertFalse(isTileImage(null, png.copyOf(4)))
+        assertFalse(isTileImage("image/png", ByteArray(0)))
     }
 
     @Test

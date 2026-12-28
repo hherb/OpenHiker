@@ -22,6 +22,7 @@ import android.util.Log
 import com.openhiker.android.data.db.tiles.WritableTileStore
 import com.openhiker.android.data.repository.RegionRepository
 import com.openhiker.android.di.TileDownloadClient
+import com.openhiker.android.di.isTileImage
 import com.openhiker.android.service.osm.OSMDataDownloader
 import com.openhiker.android.service.routing.RoutingGraphBuilder
 import com.openhiker.android.util.mapConcurrently
@@ -180,10 +181,10 @@ private val HTTP_SUCCESS = 200..299
 /**
  * Decides whether a tile request that failed is tried again, and after how long.
  *
- * Tried again: a request that got no answer (a network error), an empty tile (a 2xx
- * status), 408, 429 and every 5xx. Any other status is the server's final word, for
- * example 404 for a zoom level it does not offer or 403 for a request it does not
- * allow. Asking again would only add load (#122).
+ * Tried again: a request that got no answer (a network error), a 2xx answer without a
+ * tile image (see [isTileImage]), 408, 429 and every 5xx. Any other status is the
+ * server's final word, for example 404 for a zoom level it does not offer or 403 for a
+ * request it does not allow. Asking again would only add load (#122).
  *
  * The wait doubles with each attempt, starting at [INITIAL_BACKOFF_MS]. A longer wait
  * that the server asked for in `Retry-After` replaces it. A tile that would have to
@@ -227,8 +228,9 @@ internal fun retryAfterMs(headers: Headers, nowMs: Long): Long? {
 /**
  * Fetches one tile from the server, trying again as [tileRetryDelayMs] allows.
  *
- * An empty answer counts as a failure. Every failure is logged, the one that gives the
- * tile up as a warning; the caller counts the tile as missing and tells the user.
+ * A successful answer that is empty or no image ([isTileImage], #142) counts as a
+ * failure. Every failure is logged, the one that gives the tile up as a warning; the
+ * caller counts the tile as missing and tells the user.
  *
  * If the request fails for any reason but the tile HTTP client still has an expired
  * copy of the tile, the client answers with that copy and it is returned: an old tile
@@ -249,11 +251,13 @@ internal suspend fun fetchTileWithRetry(client: OkHttpClient, url: String): Byte
         val failure = try {
             executeAsync(client.newCall(Request.Builder().url(url).build())).use { response ->
                 val data = if (response.isSuccessful) response.body?.bytes() else null
-                if (data != null && data.isNotEmpty()) return data
+                val contentType = response.header("Content-Type")
+                if (data != null && isTileImage(contentType, data)) return data
                 status = response.code
                 serverWaitMs = retryAfterMs(response.headers, System.currentTimeMillis())
                 val asked = serverWaitMs?.let { ", server asks for a wait of $it ms" }.orEmpty()
-                (if (response.isSuccessful) "empty tile" else "HTTP ${response.code}") + asked
+                val size = "${data?.size ?: 0} bytes of ${contentType ?: "no content type"}"
+                "HTTP ${response.code}" + (if (response.isSuccessful) ", $size" else "") + asked
             }
         } catch (e: IOException) {
             e.toString()

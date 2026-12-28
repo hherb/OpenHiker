@@ -78,6 +78,10 @@ class TileRetryTest {
         )
     )
 
+    /** A tile with [body] as its image data. */
+    private fun tile(body: String): MockResponse =
+        MockResponse().setHeader("Content-Type", "image/png").setBody(body)
+
     /** A response with [code] and no body. */
     private fun status(code: Int): MockResponse = MockResponse().setResponseCode(code)
 
@@ -171,33 +175,33 @@ class TileRetryTest {
 
     @Test
     fun `a tile is returned without a wait`() = runTest {
-        assertEquals("tile", fetch(MockResponse().setBody("tile")))
+        assertEquals("tile", fetch(tile("tile")))
         assertEquals(0L, currentTime)
     }
 
     @Test
     fun `a missing tile is asked for once`() = runTest {
-        assertNull(fetch(status(404), MockResponse().setBody("never asked for")))
+        assertNull(fetch(status(404), tile("never asked for")))
         assertEquals(1, server.requestCount)
         assertEquals(0L, currentTime)
     }
 
     @Test
     fun `a forbidden tile is asked for once`() = runTest {
-        assertNull(fetch(status(403), MockResponse().setBody("never asked for")))
+        assertNull(fetch(status(403), tile("never asked for")))
         assertEquals(1, server.requestCount)
     }
 
     @Test
     fun `server errors are retried with a doubling wait`() = runTest {
-        assertEquals("tile", fetch(status(503), status(500), MockResponse().setBody("tile")))
+        assertEquals("tile", fetch(status(503), status(500), tile("tile")))
         assertEquals(3, server.requestCount)
         assertEquals(6_000L, currentTime)
     }
 
     @Test
     fun `a tile that fails four times is given up`() = runTest {
-        val late = MockResponse().setBody("late")
+        val late = tile("late")
         assertNull(fetch(status(500), status(500), status(500), status(500), late))
         assertEquals(4, server.requestCount)
         assertEquals(14_000L, currentTime)
@@ -205,28 +209,36 @@ class TileRetryTest {
 
     @Test
     fun `an empty tile is retried`() = runTest {
-        assertEquals("tile", fetch(MockResponse(), MockResponse().setBody("tile")))
+        assertEquals("tile", fetch(MockResponse(), tile("tile")))
         assertEquals(2_000L, currentTime)
+    }
+
+    @Test
+    fun `a page sent with status 200 is not a tile`() = runTest {
+        val page = MockResponse().setHeader("Content-Type", "text/html").setBody("<html>error</html>")
+        assertNull(fetch(page, page, page, page, tile("late")))
+        assertEquals(4, server.requestCount)
+        assertEquals(14_000L, currentTime)
     }
 
     @Test
     fun `a dropped connection is retried`() = runTest {
         val dropped = MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AT_START)
-        assertEquals("tile", fetch(dropped, MockResponse().setBody("tile")))
+        assertEquals("tile", fetch(dropped, tile("tile")))
         assertEquals(2_000L, currentTime)
     }
 
     @Test
     fun `the server's Retry-After is waited out`() = runTest {
         val busy = status(429).setHeader("Retry-After", "5")
-        assertEquals("tile", fetch(busy, MockResponse().setBody("tile")))
+        assertEquals("tile", fetch(busy, tile("tile")))
         assertEquals(5_000L, currentTime)
     }
 
     @Test
     fun `a server that asks for a long pause is not asked again`() = runTest {
         val busy = status(429).setHeader("Retry-After", "3600")
-        assertNull(fetch(busy, MockResponse().setBody("never asked for")))
+        assertNull(fetch(busy, tile("never asked for")))
         assertEquals(1, server.requestCount)
         assertEquals(0L, currentTime)
     }
@@ -234,20 +246,20 @@ class TileRetryTest {
     @Test
     fun `a Retry-After date is compared with the current time`() = runTest {
         val past = status(429).setHeader("Retry-After", "Sat, 01 Jan 2000 00:00:00 GMT")
-        assertEquals("tile", fetch(past, MockResponse().setBody("tile")))
+        assertEquals("tile", fetch(past, tile("tile")))
         assertEquals(2_000L, currentTime)
     }
 
     @Test
     fun `a Retry-After counts only for the attempt it came with`() = runTest {
         val busy = status(429).setHeader("Retry-After", "5")
-        assertEquals("tile", fetch(busy, status(500), MockResponse().setBody("tile")))
+        assertEquals("tile", fetch(busy, status(500), tile("tile")))
         assertEquals(5_000L + 4_000L, currentTime)
     }
 
     @Test
     fun `the app's client asks the server again after an empty tile`() = runTest {
-        assertEquals("tile", fetch(MockResponse(), MockResponse().setBody("tile"), with = appClient()))
+        assertEquals("tile", fetch(MockResponse(), tile("tile"), with = appClient()))
         assertEquals(2, server.requestCount)
         assertEquals(2_000L, currentTime)
     }
@@ -255,7 +267,7 @@ class TileRetryTest {
     @Test
     fun `the app's client passes on the server's Retry-After`() = runTest {
         val busy = status(429).setHeader("Retry-After", "5")
-        assertEquals("tile", fetch(busy, MockResponse().setBody("tile"), with = appClient()))
+        assertEquals("tile", fetch(busy, tile("tile"), with = appClient()))
         assertEquals(5_000L, currentTime)
     }
 
