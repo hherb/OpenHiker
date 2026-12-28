@@ -160,6 +160,8 @@ data class RegionMetadata(
  * @property downloadedTiles Number of tiles successfully downloaded so far.
  * @property currentZoom The zoom level currently being processed.
  * @property status Current download phase.
+ * @property missingTilesReason Once the download is complete: why tiles are missing and
+ *   what to do about it, for the user. Null if none is missing.
  */
 @Serializable
 data class RegionDownloadProgress(
@@ -167,7 +169,8 @@ data class RegionDownloadProgress(
     val totalTiles: Int,
     val downloadedTiles: Int,
     val currentZoom: Int,
-    val status: DownloadStatus
+    val status: DownloadStatus,
+    val missingTilesReason: String? = null
 ) {
     /** Download progress as a fraction (0.0 to 1.0). */
     val progress: Double
@@ -184,6 +187,20 @@ data class RegionDownloadProgress(
      * tiles that could not be had and are missing from the region.
      */
     val missingTiles: Int get() = totalTiles - downloadedTiles
+
+    /**
+     * Once the download is complete: tells the user how many tiles are missing and why,
+     * or null if the region has them all.
+     */
+    val missingTilesNote: String?
+        get() = if (missingTiles > 0) {
+            listOfNotNull(
+                "$missingTiles of $totalTiles map tiles could not be downloaded.",
+                missingTilesReason
+            ).joinToString(" ")
+        } else {
+            null
+        }
 }
 
 /**
@@ -196,6 +213,9 @@ data class RegionDownloadProgress(
 sealed class DownloadStatus {
     @Serializable data object PENDING : DownloadStatus()
     @Serializable data object DOWNLOADING : DownloadStatus()
+
+    /** The tile server asked for a pause; the download goes on when it is over. */
+    @Serializable data object WAITING_FOR_SERVER : DownloadStatus()
     @Serializable data object DOWNLOADING_TRAIL_DATA : DownloadStatus()
     @Serializable data object DOWNLOADING_ELEVATION : DownloadStatus()
     @Serializable data object BUILDING_ROUTING_GRAPH : DownloadStatus()

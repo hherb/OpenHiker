@@ -537,6 +537,9 @@ private fun RegionSelectorSheet(
                 val statusText = when (downloadProgress.status) {
                     DownloadStatus.DOWNLOADING ->
                         "${downloadProgress.downloadedTiles}/${downloadProgress.totalTiles} tiles (z${downloadProgress.currentZoom})"
+                    DownloadStatus.WAITING_FOR_SERVER ->
+                        "The map server asked for a pause. Waiting\u2026 " +
+                            "(${downloadProgress.downloadedTiles}/${downloadProgress.totalTiles} tiles)"
                     DownloadStatus.DOWNLOADING_TRAIL_DATA ->
                         "Downloading trail data\u2026"
                     DownloadStatus.DOWNLOADING_ELEVATION ->
@@ -587,10 +590,9 @@ private fun RegionSelectorSheet(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.primary
                 )
-                if (downloadProgress.missingTiles > 0) {
+                downloadProgress.missingTilesNote?.let { note ->
                     Text(
-                        text = "${downloadProgress.missingTiles} of " +
-                            "${downloadProgress.totalTiles} tiles could not be downloaded.",
+                        text = note,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error
                     )

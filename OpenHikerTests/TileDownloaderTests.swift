@@ -33,6 +33,9 @@ final class TileDownloaderTests: XCTestCase {
     /// The waits the downloader asked for, in seconds.
     private let waits = Recorder<TimeInterval>()
 
+    /// The downloader's clock. It moves only when the downloader waits.
+    private let clock = TestClock()
+
     /// Path of the only tile of zoom level 0.
     private let worldTile = "/0/0/0.png"
 
@@ -54,8 +57,13 @@ final class TileDownloaderTests: XCTestCase {
 
     /// A downloader that asks ``StubTileServer`` and keeps its files in `tempDir`.
     ///
-    /// - Parameter resourceTimeout: Longest time one request may take, or `nil` for the app's own.
-    private func makeDownloader(resourceTimeout: TimeInterval? = nil) -> TileDownloader {
+    /// - Parameters:
+    ///   - resourceTimeout: Longest time one request may take, or `nil` for the app's own.
+    ///   - beforeWait: Runs before each wait, which itself takes no time.
+    private func makeDownloader(
+        resourceTimeout: TimeInterval? = nil,
+        beforeWait: @escaping @Sendable () async throws -> Void = {}
+    ) -> TileDownloader {
         let configuration = TileDownloader.makeSessionConfiguration()
         configuration.protocolClasses = [StubTileServer.self]
         if let resourceTimeout { configuration.timeoutIntervalForResource = resourceTimeout }
@@ -63,7 +71,12 @@ final class TileDownloaderTests: XCTestCase {
             configuration: configuration,
             documentsDirectory: tempDir,
             cachesDirectory: tempDir,
-            sleep: { [waits] in waits.append($0) }
+            sleep: { [waits, clock] in
+                try await beforeWait()
+                waits.append($0)
+                clock.advance(by: $0)
+            },
+            now: { [clock] in clock.now }
         )
     }
 
@@ -231,13 +244,131 @@ final class TileDownloaderTests: XCTestCase {
         XCTAssertNil(TileDownloader.makeSessionConfiguration().urlCache)
     }
 
+    // MARK: - downloadRegion: the pause all tiles share (#137)
+
+    /// While one tile waits as the server asked, the other tiles of the region wait too.
+    func testAPauseHoldsBackTheOtherTiles() async throws {
+        for path in zoomOneTiles { StubTileServer.queue([.status(429, retryAfter: "5")], for: path) }
+        let askedBeforeWaitEnded = Recorder<Int>()
+        let downloader = makeDownloader(beforeWait: {
+            // Long enough for all four tiles to be asked for, 50 ms apart, if nothing held them back
+            try await Task.sleep(for: .milliseconds(400))
+            askedBeforeWaitEnded.append(StubTileServer.requests.count)
+        })
+
+        let download = try await downloader.downloadRegion(request(1...1)) { _ in }
+
+        XCTAssertEqual(download.storedTiles, 4)
+        XCTAssertLessThan(try XCTUnwrap(askedBeforeWaitEnded.values.first), 4)
+    }
+
+    /// The user sees why the download does not move, and that it goes on.
+    func testAPauseIsShownInTheProgress() async throws {
+        StubTileServer.queue([.status(429, retryAfter: "5")], for: worldTile)
+        let progress = Recorder<RegionDownloadProgress>()
+        _ = try await makeDownloader().downloadRegion(request(0...0)) { progress.append($0) }
+        XCTAssertEqual(progress.values.map(\.status.description), [
+            "Downloading tiles...", "The map server asked for a pause. Waiting...",
+            "Downloading tiles...", "Complete"
+        ])
+    }
+
+    /// A 5xx answer that names no wait concerns only its own tile.
+    func testAServerErrorWithoutRetryAfterIsNoPause() async throws {
+        StubTileServer.queue([.status(503)], for: worldTile)
+        let progress = Recorder<RegionDownloadProgress>()
+        _ = try await makeDownloader().downloadRegion(request(0...0)) { progress.append($0) }
+        XCTAssertEqual(progress.values.count, 3)
+    }
+
+    /// A server that asks for an hour is left alone. The tiles so far are kept.
+    func testALongPauseEndsTheRequestsAndKeepsTheTiles() async throws {
+        for path in zoomOneTiles { StubTileServer.queue([.status(429, retryAfter: "3600")], for: path) }
+        let download = try await makeDownloader().downloadRegion(request(0...2)) { _ in }
+
+        XCTAssertEqual(download.storedTiles, 1)
+        XCTAssertEqual(StubTileServer.requests.filter { $0.hasPrefix("/2/") }, [])
+        XCTAssertEqual(waits.values, [])
+        XCTAssertEqual(
+            download.missingTilesNote,
+            "20 of 21 map tiles could not be downloaded. The map server asked for a pause. "
+                + "Try again in about 60 min."
+        )
+    }
+
+    /// A tile told to wait four times, with no other tile in between, shows that waiting does
+    /// not help.
+    func testAPauseThatKeepsComingBackEndsTheRequests() async throws {
+        for path in zoomOneTiles {
+            StubTileServer.queue(Array(repeating: .status(429, retryAfter: "60"), count: 4), for: path)
+        }
+        let download = try await makeDownloader().downloadRegion(request(0...2)) { _ in }
+
+        XCTAssertEqual(download.storedTiles, 1)
+        XCTAssertEqual(StubTileServer.requests.filter { $0.hasPrefix("/2/") }, [])
+    }
+
+    /// A busy server that delivers tiles between its pauses is worth waiting for.
+    func testATileGivenUpWhileOthersArriveDoesNotEndTheRequests() async throws {
+        StubTileServer.queue(Array(repeating: .status(429), count: 4), for: zoomOneTiles[0])
+        let download = try await makeDownloader().downloadRegion(request(1...2)) { _ in }
+        XCTAssertEqual(download.storedTiles, 19)
+    }
+
+    /// Tiles from the cache need no request, so a server that wants none does not matter.
+    func testCachedTilesAreStoredAfterTheServerAskedForALongPause() async throws {
+        let downloader = makeDownloader()
+        _ = try await downloader.downloadRegion(request(1...1)) { _ in }
+        StubTileServer.queue([.status(429, retryAfter: "3600")], for: worldTile)
+
+        let download = try await downloader.downloadRegion(request(0...1)) { _ in }
+        XCTAssertEqual(download.storedTiles, 4)
+    }
+
+    /// The next download asks the server again.
+    func testALongPauseDoesNotOutliveItsDownload() async throws {
+        let downloader = makeDownloader()
+        StubTileServer.queue([.status(429, retryAfter: "3600")], for: worldTile)
+        _ = await errorThrown { try await downloader.downloadRegion(request(0...0)) { _ in } }
+        let again = try await downloader.downloadRegion(request(0...0)) { _ in }
+        XCTAssertEqual(again.storedTiles, 1)
+    }
+
+    /// Each kind of failure tells the user what went wrong and what to do.
+    func testTheFailureReasonSaysWhatToDo() {
+        let pause = "The map server asked for a pause."
+        XCTAssertEqual(TileDownloader.failureReason(status: 429, retryAfter: 1), "\(pause) Try again in about 1 min.")
+        XCTAssertEqual(TileDownloader.failureReason(status: 503, retryAfter: 61), "\(pause) Try again in about 2 min.")
+        XCTAssertEqual(TileDownloader.failureReason(status: 429, retryAfter: nil), "\(pause) Try again later.")
+        XCTAssertEqual(TileDownloader.failureReason(status: 429, retryAfter: 0), "\(pause) Try again later.")
+        XCTAssertEqual(
+            TileDownloader.failureReason(status: 429, retryAfter: TimeInterval(Int.max)), "\(pause) Try again later."
+        )
+        XCTAssertEqual(
+            TileDownloader.failureReason(status: nil, retryAfter: nil),
+            "The map server could not be reached. Check the internet connection and try again."
+        )
+        XCTAssertEqual(
+            TileDownloader.failureReason(status: 503, retryAfter: nil),
+            "The map server has a problem (HTTP 503). Try again later."
+        )
+        XCTAssertEqual(
+            TileDownloader.failureReason(status: 200, retryAfter: nil),
+            "The map server did not send a map image. Try again later."
+        )
+        XCTAssertEqual(
+            TileDownloader.failureReason(status: 404, retryAfter: 1),
+            "The map server does not provide them (HTTP 404). Choose a lower maximum zoom or another map source."
+        )
+    }
+
     // MARK: - downloadRegion: missing tiles
 
     /// Tiles the server refuses for good are asked for once, left out and reported.
     func testARefusedTileIsAskedForOnceAndCounted() async throws {
         StubTileServer.queue([.status(404)], for: zoomOneTiles[0])
         StubTileServer.queue([.status(403)], for: zoomOneTiles[1])
-        StubTileServer.queue([.status(429, retryAfter: "3600")], for: zoomOneTiles[2])
+        StubTileServer.queue([.status(404)], for: zoomOneTiles[2])
 
         let progress = Recorder<RegionDownloadProgress>()
         let download = try await makeDownloader().downloadRegion(request(0...1)) { progress.append($0) }
@@ -246,7 +377,11 @@ final class TileDownloaderTests: XCTestCase {
         XCTAssertEqual(waits.values, [])
         XCTAssertEqual(download.totalTiles, 5)
         XCTAssertEqual(download.storedTiles, 2)
-        XCTAssertEqual(download.missingTilesNote, "3 of 5 map tiles could not be downloaded.")
+        XCTAssertEqual(
+            download.missingTilesNote,
+            "3 of 5 map tiles could not be downloaded. The map server does not provide them (HTTP 404). "
+                + "Choose a lower maximum zoom or another map source."
+        )
         XCTAssertEqual(progress.values.last?.downloadedTiles, 2)
         XCTAssertEqual(progress.values.last?.isComplete, true)
     }
@@ -275,7 +410,11 @@ final class TileDownloaderTests: XCTestCase {
     func testADownloadWithoutAnyTileFailsAndLeavesNoFile() async throws {
         StubTileServer.queue([.status(404)], for: worldTile)
         let error = await errorThrown { try await makeDownloader().downloadRegion(request(0...0)) { _ in } }
-        XCTAssertEqual(error?.localizedDescription, "None of the 1 map tiles could be downloaded.")
+        XCTAssertEqual(
+            error?.localizedDescription,
+            "None of the 1 map tiles could be downloaded. The map server does not provide them (HTTP 404). "
+                + "Choose a lower maximum zoom or another map source."
+        )
         XCTAssertEqual(try regionFiles(), [])
     }
 
@@ -392,7 +531,11 @@ final class TileDownloaderTests: XCTestCase {
 
         let download = try await downloader.downloadRegion(request(1...1)) { _ in }
         XCTAssertEqual(download.storedTiles, 3)
-        XCTAssertEqual(download.missingTilesNote, "1 of 4 map tiles could not be downloaded.")
+        XCTAssertEqual(
+            download.missingTilesNote,
+            "1 of 4 map tiles could not be downloaded. The map server did not send a map image. "
+                + "Try again later."
+        )
         XCTAssertEqual(waits.values, [2, 4, 8])
 
         _ = try await downloader.downloadRegion(request(1...1)) { _ in }
@@ -455,6 +598,20 @@ final class TileDownloaderTests: XCTestCase {
         XCTAssertTrue(error is CancellationError, "\(String(describing: error))")
         XCTAssertEqual(try regionFiles(), [first.fileURL.lastPathComponent])
     }
+}
+
+/// A clock that stands still until it is moved, for use from any thread.
+private final class TestClock: @unchecked Sendable {
+    /// Guards `instant`.
+    private let lock = NSLock()
+    /// The time the clock shows.
+    private var instant = ContinuousClock.now
+
+    /// The current time.
+    var now: ContinuousClock.Instant { lock.withLock { instant } }
+
+    /// Moves the clock forward.
+    func advance(by seconds: TimeInterval) { lock.withLock { instant += .seconds(seconds) } }
 }
 
 /// Collects values from any thread.

@@ -26,6 +26,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
@@ -37,6 +38,7 @@ import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -85,11 +87,25 @@ class TileRetryTest {
     /** A response with [code] and no body. */
     private fun status(code: Int): MockResponse = MockResponse().setResponseCode(code)
 
-    /** Queues [responses] and fetches a tile from the local server with [with]. */
-    private suspend fun fetch(vararg responses: MockResponse, with: OkHttpClient = client): String? {
+    /** A gate on the test's virtual clock that reports each pause to [onPause]. */
+    private fun TestScope.gate(onPause: () -> Unit = {}) =
+        TileServerGate(startIntervalMs = 50, nowMs = { currentTime }, onPause = onPause)
+
+    /** Queues [responses] and asks the local server for a tile through [gate]. */
+    private suspend fun TestScope.ask(
+        vararg responses: MockResponse,
+        with: OkHttpClient = client,
+        gate: TileServerGate = gate()
+    ): TileFetch {
         responses.forEach(server::enqueue)
-        return fetchTileWithRetry(with, server.url("/8/1/2.png").toString())?.decodeToString()
+        return fetchTileWithRetry(with, server.url("/8/1/2.png").toString(), gate)
     }
+
+    /** Like [ask], but returns the tile's data as text, or null if the tile was given up. */
+    private suspend fun TestScope.fetch(
+        vararg responses: MockResponse,
+        with: OkHttpClient = client
+    ): String? = (ask(*responses, with = with) as? TileFetch.Tile)?.data?.decodeToString()
 
     // --- tileRetryDelayMs ---
 
@@ -271,10 +287,112 @@ class TileRetryTest {
         assertEquals(5_000L, currentTime)
     }
 
+    // --- the pause all tiles share (#137) ---
+
+    @Test
+    fun `a tile is not asked for while the server's pause lasts`() = runTest {
+        val gate = gate()
+        gate.pause(30_000)
+        assertTrue(ask(tile("tile"), gate = gate) is TileFetch.Tile)
+        assertEquals(30_000L, currentTime)
+    }
+
+    @Test
+    fun `a server that asks for a wait pauses every tile`() = runTest {
+        var pausedAt: Long? = null
+        val gate = gate(onPause = { pausedAt = currentTime })
+        ask(status(429).setHeader("Retry-After", "20"), tile("tile"), gate = gate)
+        assertEquals(0L, pausedAt)
+        assertEquals(20_000L, currentTime)
+    }
+
+    @Test
+    fun `a server error without Retry-After holds up only its own tile`() = runTest {
+        var pauses = 0
+        ask(status(503), tile("tile"), gate = gate(onPause = { pauses++ }))
+        assertEquals(0, pauses)
+    }
+
+    @Test
+    fun `the last attempt's Retry-After still pauses the other tiles`() = runTest {
+        lateinit var gate: TileServerGate
+        gate = gate(onPause = { gate.tileArrived() })
+        val brief = status(503).setHeader("Retry-After", "1")
+        val busy = status(503).setHeader("Retry-After", "30")
+        ask(brief, status(500), status(500), busy, gate = gate)
+        assertTrue(gate.isPaused)
+        assertEquals(14_000L, currentTime)
+    }
+
+    @Test
+    fun `a pause of more than a minute ends the download`() = runTest {
+        val gate = gate()
+        val result = ask(status(429).setHeader("Retry-After", "3600"), gate = gate)
+        val reason = "The map server asked for a pause. Try again in about 60 min."
+        assertEquals(TileFetch.Missing(reason, endsDownload = true), result)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `a pause that keeps coming back ends the download`() = runTest {
+        val busy = status(429).setHeader("Retry-After", "60")
+        val result = ask(busy, busy, busy, busy) as TileFetch.Missing
+        assertTrue(result.endsDownload)
+        assertEquals(180_000L, currentTime)
+    }
+
+    @Test
+    fun `a busy server that delivers other tiles does not end the download`() = runTest {
+        lateinit var gate: TileServerGate
+        gate = gate(onPause = { gate.tileArrived() })
+        val result = ask(status(429), status(429), status(429), status(429), gate = gate)
+        assertEquals(
+            TileFetch.Missing("The map server asked for a pause. Try again later.", endsDownload = false),
+            result
+        )
+    }
+
+    @Test
+    fun `a refused tile does not end the download`() = runTest {
+        assertEquals(false, (ask(status(404)) as TileFetch.Missing).endsDownload)
+    }
+
+    // --- tileFailureReason ---
+
+    @Test
+    fun `the reason says what went wrong and what to do`() {
+        val pause = "The map server asked for a pause."
+        assertEquals("$pause Try again in about 1 min.", tileFailureReason(429, 1_000))
+        assertEquals("$pause Try again in about 2 min.", tileFailureReason(503, 61_000))
+        assertEquals("$pause Try again later.", tileFailureReason(429, null))
+        assertEquals("$pause Try again later.", tileFailureReason(429, 0))
+        assertEquals("$pause Try again later.", tileFailureReason(429, Long.MAX_VALUE))
+        assertEquals(
+            "The map server could not be reached. Check the internet connection and try again.",
+            tileFailureReason(null, null)
+        )
+        assertEquals(
+            "The map server has a problem (HTTP 503). Try again later.",
+            tileFailureReason(503, null)
+        )
+        assertEquals(
+            "The map server did not send a map image. Try again later.",
+            tileFailureReason(200, null)
+        )
+        assertEquals(
+            "The map server does not provide them (HTTP 404). Choose a lower maximum zoom or " +
+                "another map source.",
+            tileFailureReason(404, 1_000)
+        )
+    }
+
     @Test
     fun `cancelling the fetch cancels its request`() = runBlocking {
         val silent = MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
-        val job = launch(Dispatchers.IO) { fetch(silent) }
+        server.enqueue(silent)
+        val job = launch(Dispatchers.IO) {
+            fetchTileWithRetry(client, server.url("/8/1/2.png").toString(), TileServerGate(startIntervalMs = 50))
+        }
         assertNotNull(server.takeRequest(5, TimeUnit.SECONDS))
 
         job.cancelAndJoin()

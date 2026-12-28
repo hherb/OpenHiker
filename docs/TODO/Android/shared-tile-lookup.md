@@ -72,10 +72,11 @@ looked at while choosing the region.
   tile, 408, 429, 5xx), waits as long as `Retry-After` asks if that is longer than the backoff, gives the
   tile up if it asks for more than a minute, and asks once for a tile the server refuses (403, 404).
   `tileRetryDelayMs`, `retryAfterMs` and `fetchTileWithRetry` in `TileDownloadService.kt`, tested in
-  `TileRetryTest`. Each tile decides alone: a server that asks for a pause of more than a minute still gets
-  one request for each tile that is left.
-- Deferred: #137 (a pause shared by the whole download when the server asks for one, and telling the user why
-  tiles failed).
+  `TileRetryTest`.
+- Done since (#137): when the server asks for a pause, all tiles of the download wait (`TileServerGate`) and
+  the progress says so. A pause of more than a minute, or one that keeps coming back, ends the requests; the
+  region keeps the tiles it has. The user is told why tiles are missing and what to do
+  (`tileFailureReason`).
 - Done since (#123): the region list is read on first use, by the tile lookup too, so the first tile
   requests of a session no longer skip the regions, and a save can no longer overwrite a list that was not
   loaded or could not be read.

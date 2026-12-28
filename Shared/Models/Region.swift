@@ -123,6 +123,8 @@ struct RegionDownloadProgress: Sendable {
     enum Status: Sendable {
         case pending
         case downloading
+        /// The tile server asked for a pause; the download goes on when it is over.
+        case waitingForServer
         case rendering
         case packaging
         case downloadingTrailData
@@ -137,6 +139,7 @@ struct RegionDownloadProgress: Sendable {
             switch self {
             case .pending: return "Waiting..."
             case .downloading: return "Downloading tiles..."
+            case .waitingForServer: return "The map server asked for a pause. Waiting..."
             case .rendering: return "Rendering map..."
             case .packaging: return "Creating offline package..."
             case .downloadingTrailData: return "Downloading trail data..."
