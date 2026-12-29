@@ -40,6 +40,9 @@ class CollectTilesTest {
     private val tiles = (0 until 151).map { TileCoordinate(x = it, y = 0, z = 8) }
     private val localTiles = tiles.take(3).toSet()
     private val failingTile = tiles.last()
+    private val gone = TileFailure("Gone.", "Try later.", mayChange = true)
+    private val refused = TileFailure("Refused.", "Give up.", mayChange = false)
+    private val busy = TileFailure("Busy.", "Wait.", mayChange = true)
     private val fetchedTile = TileFetch.Tile(byteArrayOf(2))
 
     private val fetched = mutableListOf<TileCoordinate>()
@@ -66,10 +69,10 @@ class CollectTilesTest {
         val result = collect { tile ->
             fetched += tile
             delay(100)
-            if (tile == failingTile) TileFetch.Missing("gone") else fetchedTile
+            if (tile == failingTile) TileFetch.Missing(gone) else fetchedTile
         }
 
-        assertEquals(TileCollection(stored = 150, failed = 1, failureReason = "gone"), result)
+        assertEquals(TileCollection(stored = 150, failed = 1, pending = 1, failure = gone), result)
         assertEquals(listOf(40, 40, 40, 30), batches.map { it.size })
         assertEquals((tiles - failingTile).toSet(), batches.flatten().toSet())
         assertEquals(150, batches.flatten().size)
@@ -88,20 +91,20 @@ class CollectTilesTest {
     }
 
     @Test
-    fun `a complete region has no failure reason`() = runTest {
-        assertEquals(TileCollection(151, 0, failureReason = null), collect { fetchedTile })
+    fun `a complete region has no failure`() = runTest {
+        assertEquals(TileCollection(stored = 151, failed = 0, pending = 0, failure = null), collect { fetchedTile })
     }
 
     @Test
-    fun `the most frequent reason is reported`() = runTest {
+    fun `the most frequent failure is reported and refused tiles are not pending`() = runTest {
         val result = collect { tile ->
             when (tile.x) {
-                in 10..12 -> TileFetch.Missing("often")
-                150 -> TileFetch.Missing("last")
+                in 10..12 -> TileFetch.Missing(refused)
+                150 -> TileFetch.Missing(gone)
                 else -> fetchedTile
             }
         }
-        assertEquals(TileCollection(147, 4, "often"), result)
+        assertEquals(TileCollection(stored = 147, failed = 4, pending = 1, failure = refused), result)
     }
 
     @Test
@@ -110,11 +113,11 @@ class CollectTilesTest {
             fetched += tile
             when {
                 tile.x < 50 -> fetchedTile
-                tile.x < 60 -> TileFetch.Missing("often")
-                else -> TileFetch.Missing("busy", endsDownload = true)
+                tile.x < 60 -> TileFetch.Missing(refused)
+                else -> TileFetch.Missing(busy, endsDownload = true)
             }
         }
-        assertEquals(TileCollection(stored = 50, failed = 101, failureReason = "busy"), result)
+        assertEquals(TileCollection(stored = 50, failed = 101, pending = 91, failure = busy), result)
         assertEquals(50, batches.flatten().size)
         assertTrue("${fetched.size} tiles asked for", fetched.size <= 60 - localTiles.size + 4)
     }

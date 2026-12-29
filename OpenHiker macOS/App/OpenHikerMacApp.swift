@@ -35,6 +35,8 @@ import SwiftUI
 /// - File > Send Routes to iPhone (Cmd+Shift+P)
 @main
 struct OpenHikerMacApp: App {
+    /// Whether the app is in the foreground.
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
@@ -47,6 +49,10 @@ struct OpenHikerMacApp: App {
         }
         .commands {
             OpenHikerCommands()
+        }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            // Get the tiles that earlier downloads could not
+            if phase == .active { RegionCompleter.shared.start() }
         }
 
         #if os(macOS)

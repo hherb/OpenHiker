@@ -682,6 +682,8 @@ extension WatchConnectivityReceiver: WCSessionDelegate {
             try saveRegionMetadata(regionMetadata)
 
             DispatchQueue.main.async {
+                // The phone sends a region again once it has the tiles that were missing
+                self.availableRegions.removeAll { $0.id == regionId }
                 self.availableRegions.append(regionMetadata)
                 self.lastReceivedRegion = name
                 // Clear tile request pending state if this was a requested download

@@ -45,6 +45,9 @@ struct OpenHikerApp: App {
     /// Receives live health data relayed from the paired Apple Watch.
     @StateObject private var healthRelay = WatchHealthRelay()
 
+    /// Whether the app is in the foreground.
+    @Environment(\.scenePhase) private var scenePhase
+
     var body: some Scene {
         WindowGroup {
             ContentView()
@@ -78,6 +81,10 @@ struct OpenHikerApp: App {
                         Text(error)
                     }
                 }
+        }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            // Get the tiles that earlier downloads could not
+            if phase == .active { RegionCompleter.shared.start() }
         }
     }
 

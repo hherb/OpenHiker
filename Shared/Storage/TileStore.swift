@@ -90,6 +90,9 @@ final class TileStore: @unchecked Sendable {
         let bounds: BoundingBox?
         /// Default center view (latitude, longitude, zoom), if specified
         let center: (lat: Double, lon: Double, zoom: Int)?
+        /// Attribution text of the map source, if specified. It tells which server the tiles
+        /// came from.
+        let attribution: String?
     }
 
     /// Cached metadata loaded when the database is opened
@@ -270,6 +273,42 @@ final class TileStore: @unchecked Sendable {
         }
     }
 
+    /// The coordinates of all tiles in the file.
+    ///
+    /// A tile without image data counts as missing: older versions of the app stored empty
+    /// answers of the server.
+    ///
+    /// - Returns: The coordinates in standard XYZ convention.
+    /// - Throws: `TileStoreError.databaseNotOpen` or `TileStoreError.databaseError`.
+    func storedTiles() throws -> Set<TileCoordinate> {
+        try queue.sync {
+            guard let db = db else {
+                throw TileStoreError.databaseNotOpen
+            }
+
+            let query = "SELECT zoom_level, tile_column, tile_row FROM tiles WHERE length(tile_data) > 0"
+            var statement: OpaquePointer?
+            guard sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK else {
+                throw TileStoreError.databaseError(String(cString: sqlite3_errmsg(db)))
+            }
+            defer { sqlite3_finalize(statement) }
+
+            var tiles: Set<TileCoordinate> = []
+            var step = sqlite3_step(statement)
+            while step == SQLITE_ROW {
+                let zoom = Int(sqlite3_column_int(statement, 0))
+                // Convert the TMS row back to standard XYZ y.
+                let y = (1 << zoom) - 1 - Int(sqlite3_column_int(statement, 2))
+                tiles.insert(TileCoordinate(x: Int(sqlite3_column_int(statement, 1)), y: y, z: zoom))
+                step = sqlite3_step(statement)
+            }
+            guard step == SQLITE_DONE else {
+                throw TileStoreError.databaseError(String(cString: sqlite3_errmsg(db)))
+            }
+            return tiles
+        }
+    }
+
     // MARK: - Private Methods
 
     /// Load and parse metadata from the MBTiles `metadata` table.
@@ -298,7 +337,8 @@ final class TileStore: @unchecked Sendable {
                 minZoom: 0,
                 maxZoom: 22,
                 bounds: nil,
-                center: nil
+                center: nil,
+                attribution: nil
             )
         }
         defer { sqlite3_finalize(statement) }
@@ -339,7 +379,8 @@ final class TileStore: @unchecked Sendable {
             minZoom: Int(metadataDict["minzoom"] ?? "0") ?? 0,
             maxZoom: Int(metadataDict["maxzoom"] ?? "22") ?? 22,
             bounds: bounds,
-            center: center
+            center: center,
+            attribution: metadataDict["attribution"]
         )
     }
 }
@@ -402,24 +443,38 @@ final class WritableTileStore: @unchecked Sendable {
             try FileManager.default.removeItem(atPath: path)
         }
 
+        self.db = try Self.openDatabase(at: path, flags: SQLITE_OPEN_CREATE)
+
+        try createSchema()
+        try insertMetadata(metadata)
+    }
+
+    /// Opens an existing MBTiles database to add tiles to it.
+    ///
+    /// - Parameter existingPath: File system path of the database.
+    /// - Throws: `TileStoreError.databaseError` if there is no database to open.
+    init(existingPath: String) throws {
+        self.path = existingPath
+        self.db = try Self.openDatabase(at: existingPath)
+    }
+
+    /// Opens a database for reading and writing.
+    ///
+    /// - Parameters:
+    ///   - path: File system path of the database.
+    ///   - flags: More flags for `sqlite3_open_v2`, such as `SQLITE_OPEN_CREATE`.
+    /// - Throws: `TileStoreError.databaseError` if SQLite cannot open the file.
+    private static func openDatabase(at path: String, flags: Int32 = 0) throws -> OpaquePointer {
         var dbPointer: OpaquePointer?
         let result = sqlite3_open_v2(
-            path,
-            &dbPointer,
-            SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,
-            nil
+            path, &dbPointer, SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX | flags, nil
         )
-
         guard result == SQLITE_OK, let db = dbPointer else {
             let errorMessage = String(cString: sqlite3_errmsg(dbPointer))
             sqlite3_close(dbPointer)
             throw TileStoreError.databaseError(errorMessage)
         }
-
-        self.db = db
-
-        try createSchema()
-        try insertMetadata(metadata)
+        return db
     }
 
     deinit {

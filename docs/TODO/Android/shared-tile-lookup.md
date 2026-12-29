@@ -76,7 +76,9 @@ looked at while choosing the region.
 - Done since (#137): when the server asks for a pause, all tiles of the download wait (`TileServerGate`) and
   the progress says so. A pause of more than a minute, or one that keeps coming back, ends the requests; the
   region keeps the tiles it has. The user is told why tiles are missing and what to do
-  (`tileFailureReason`).
+  (`tileFailure`).
+- Done since: missing tiles are fetched later in the background
+  (`docs/TODO/Android/incomplete-region-completion.md`).
 - Done since (#123): the region list is read on first use, by the tile lookup too, so the first tile
   requests of a session no longer skip the regions, and a save can no longer overwrite a list that was not
   loaded or could not be read.

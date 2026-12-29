@@ -341,6 +341,15 @@ private fun RegionCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+
+            if (item.metadata.tilesToFetch > 0) {
+                Text(
+                    text = "${item.metadata.tilesToFetch} map tiles are missing. " +
+                        "OpenHiker keeps trying to get them.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
         }
     }
 }

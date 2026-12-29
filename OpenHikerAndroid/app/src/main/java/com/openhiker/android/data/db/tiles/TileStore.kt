@@ -163,6 +163,26 @@ class TileStore(private val path: String) : Closeable {
     }
 
     /**
+     * Lists the coordinates of all tiles in the database.
+     *
+     * @return The tile coordinates (slippy map convention).
+     * @throws TileStoreError.DatabaseNotOpen If the database is not open.
+     */
+    fun storedTiles(): Set<TileCoordinate> {
+        val database = db ?: throw TileStoreError.DatabaseNotOpen()
+        return database.rawQuery(MbTilesSchema.QUERY_TILE_COORDINATES, null).use {
+            buildSet {
+                while (it.moveToNext()) {
+                    val zoom = it.getInt(0)
+                    // tmsY turns a row into a TMS row and back
+                    val row = TileCoordinate(x = it.getInt(1), y = it.getInt(2), z = zoom).tmsY
+                    add(TileCoordinate(x = it.getInt(1), y = row, z = zoom))
+                }
+            }
+        }
+    }
+
+    /**
      * Closes the database connection.
      *
      * Safe to call multiple times. After closing, no tile queries can be made

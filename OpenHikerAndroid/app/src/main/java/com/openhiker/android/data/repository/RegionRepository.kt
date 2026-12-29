@@ -173,6 +173,30 @@ class RegionRepository internal constructor(
         }
 
     /**
+     * Records how many tiles a region has after more of them were fetched.
+     *
+     * Only the tile counts of the stored region change, so a rename made meanwhile stays,
+     * and a region deleted meanwhile is not listed again.
+     *
+     * @param regionId The region UUID.
+     * @param tileCount How many tiles the region's file holds now.
+     * @param pendingTiles How many missing tiles are worth another try.
+     * @throws IOException As for [save].
+     */
+    suspend fun updateTiles(regionId: String, tileCount: Int, pendingTiles: Int) =
+        withContext(Dispatchers.IO) {
+            update { list ->
+                list.map { region ->
+                    if (region.id == regionId) {
+                        region.copy(tileCount = tileCount, pendingTiles = pendingTiles)
+                    } else {
+                        region
+                    }
+                }
+            }
+        }
+
+    /**
      * Deletes a region: removes metadata, MBTiles file, and routing database.
      *
      * @param regionId The region UUID to delete.

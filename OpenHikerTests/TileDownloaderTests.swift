@@ -292,8 +292,10 @@ final class TileDownloaderTests: XCTestCase {
         XCTAssertEqual(
             download.missingTilesNote,
             "20 of 21 map tiles could not be downloaded. The map server asked for a pause. "
-                + "Try again in about 60 min."
+                + "OpenHiker keeps trying to get them while it is open."
         )
+        XCTAssertEqual(download.pendingTiles, 20)
+        XCTAssertEqual(download.serverWait, 3600)
     }
 
     /// A tile told to wait four times, with no other tile in between, shows that waiting does
@@ -335,29 +337,29 @@ final class TileDownloaderTests: XCTestCase {
     }
 
     /// Each kind of failure tells the user what went wrong and what to do.
-    func testTheFailureReasonSaysWhatToDo() {
+    func testTheFailureSaysWhatToDo() {
         let pause = "The map server asked for a pause."
-        XCTAssertEqual(TileDownloader.failureReason(status: 429, retryAfter: 1), "\(pause) Try again in about 1 min.")
-        XCTAssertEqual(TileDownloader.failureReason(status: 503, retryAfter: 61), "\(pause) Try again in about 2 min.")
-        XCTAssertEqual(TileDownloader.failureReason(status: 429, retryAfter: nil), "\(pause) Try again later.")
-        XCTAssertEqual(TileDownloader.failureReason(status: 429, retryAfter: 0), "\(pause) Try again later.")
+        XCTAssertEqual(TileDownloader.failure(status: 429, retryAfter: 1).text, "\(pause) Try again in about 1 min.")
+        XCTAssertEqual(TileDownloader.failure(status: 503, retryAfter: 61).text, "\(pause) Try again in about 2 min.")
+        XCTAssertEqual(TileDownloader.failure(status: 429, retryAfter: nil).text, "\(pause) Try again later.")
+        XCTAssertEqual(TileDownloader.failure(status: 429, retryAfter: 0).text, "\(pause) Try again later.")
         XCTAssertEqual(
-            TileDownloader.failureReason(status: 429, retryAfter: TimeInterval(Int.max)), "\(pause) Try again later."
+            TileDownloader.failure(status: 429, retryAfter: TimeInterval(Int.max)).text, "\(pause) Try again later."
         )
         XCTAssertEqual(
-            TileDownloader.failureReason(status: nil, retryAfter: nil),
+            TileDownloader.failure(status: nil, retryAfter: nil).text,
             "The map server could not be reached. Check the internet connection and try again."
         )
         XCTAssertEqual(
-            TileDownloader.failureReason(status: 503, retryAfter: nil),
+            TileDownloader.failure(status: 503, retryAfter: nil).text,
             "The map server has a problem (HTTP 503). Try again later."
         )
         XCTAssertEqual(
-            TileDownloader.failureReason(status: 200, retryAfter: nil),
+            TileDownloader.failure(status: 200, retryAfter: nil).text,
             "The map server did not send a map image. Try again later."
         )
         XCTAssertEqual(
-            TileDownloader.failureReason(status: 404, retryAfter: 1),
+            TileDownloader.failure(status: 404, retryAfter: 1).text,
             "The map server does not provide them (HTTP 404). Choose a lower maximum zoom or another map source."
         )
     }
@@ -377,6 +379,7 @@ final class TileDownloaderTests: XCTestCase {
         XCTAssertEqual(waits.values, [])
         XCTAssertEqual(download.totalTiles, 5)
         XCTAssertEqual(download.storedTiles, 2)
+        XCTAssertEqual(download.pendingTiles, 0)
         XCTAssertEqual(
             download.missingTilesNote,
             "3 of 5 map tiles could not be downloaded. The map server does not provide them (HTTP 404). "
@@ -447,14 +450,36 @@ final class TileDownloaderTests: XCTestCase {
         XCTAssertEqual(download.storedTiles, 3)
     }
 
-    /// A batch in which no tile gets an answer ends the download with the network's error.
-    func testAnOutageEndsTheDownloadAndLeavesNoFile() async throws {
-        for path in zoomOneTiles {
+    /// Makes the requests for the tiles at `paths` fail without an answer, four times each.
+    private func cutTheNetwork(for paths: some Sequence<String>) {
+        for path in paths {
             StubTileServer.queue(Array(repeating: .error(.notConnectedToInternet), count: 4), for: path)
         }
-        let error = await errorThrown { try await makeDownloader().downloadRegion(request(0...1)) { _ in } }
+    }
+
+    /// A batch in which no tile gets an answer ends the requests. Without a single tile the
+    /// download fails with the network's error.
+    func testAnOutageBeforeTheFirstTileFailsAndLeavesNoFile() async throws {
+        cutTheNetwork(for: zoomOneTiles)
+        let error = await errorThrown { try await makeDownloader().downloadRegion(request(1...2)) { _ in } }
         XCTAssertEqual((error as? URLError)?.code, .notConnectedToInternet)
+        XCTAssertEqual(StubTileServer.requests.filter { $0.hasPrefix("/2/") }, [])
         XCTAssertEqual(try regionFiles(), [])
+    }
+
+    /// An incomplete map is better than none, so an outage keeps the tiles that arrived.
+    func testAnOutageKeepsTheTilesThatArrived() async throws {
+        cutTheNetwork(for: zoomOneTiles)
+        let download = try await makeDownloader().downloadRegion(request(0...2)) { _ in }
+
+        XCTAssertEqual(download.storedTiles, 1)
+        XCTAssertEqual(download.pendingTiles, 20)
+        XCTAssertEqual(StubTileServer.requests.filter { $0.hasPrefix("/2/") }, [])
+        XCTAssertEqual(
+            download.missingTilesNote,
+            "20 of 21 map tiles could not be downloaded. The map server could not be reached. "
+                + "OpenHiker keeps trying to get them while it is open."
+        )
     }
 
     /// Tiles from the cache say nothing about the network.
@@ -463,11 +488,10 @@ final class TileDownloaderTests: XCTestCase {
         for path in zoomOneTiles.prefix(2) { StubTileServer.queue([.status(404)], for: path) }
         _ = try await downloader.downloadRegion(request(1...1)) { _ in }
 
-        for path in zoomOneTiles.prefix(2) {
-            StubTileServer.queue(Array(repeating: .error(.notConnectedToInternet), count: 4), for: path)
-        }
-        let error = await errorThrown { try await downloader.downloadRegion(request(1...1)) { _ in } }
-        XCTAssertEqual((error as? URLError)?.code, .notConnectedToInternet)
+        cutTheNetwork(for: zoomOneTiles.prefix(2))
+        let download = try await downloader.downloadRegion(request(1...2)) { _ in }
+        XCTAssertEqual(download.storedTiles, 2)
+        XCTAssertEqual(StubTileServer.requests.filter { $0.hasPrefix("/2/") }, [])
     }
 
     /// One tile that never gets an answer may be that tile's trouble. A second download, made
@@ -534,7 +558,7 @@ final class TileDownloaderTests: XCTestCase {
         XCTAssertEqual(
             download.missingTilesNote,
             "1 of 4 map tiles could not be downloaded. The map server did not send a map image. "
-                + "Try again later."
+                + "OpenHiker keeps trying to get them while it is open."
         )
         XCTAssertEqual(waits.values, [2, 4, 8])
 
@@ -597,6 +621,137 @@ final class TileDownloaderTests: XCTestCase {
         let error = await errorThrown { try await task.value }
         XCTAssertTrue(error is CancellationError, "\(String(describing: error))")
         XCTAssertEqual(try regionFiles(), [first.fileURL.lastPathComponent])
+    }
+
+    // MARK: - completeRegion
+
+    /// The list entry of a downloaded region.
+    private func region(_ download: RegionTileDownload, _ zoomLevels: ClosedRange<Int>) -> Region {
+        RegionStorage(documentsDirectory: tempDir).createRegion(from: request(zoomLevels), download: download)
+    }
+
+    /// Downloads zoom levels 0 and 1 while the server is too busy for the first two tiles of
+    /// zoom level 1.
+    private func downloadWithTwoGaps() async throws -> RegionTileDownload {
+        for path in zoomOneTiles.prefix(2) {
+            StubTileServer.queue(Array(repeating: .status(503), count: 4), for: path)
+        }
+        let download = try await makeDownloader().downloadRegion(request(0...1)) { _ in }
+        XCTAssertEqual(download.storedTiles, 3)
+        XCTAssertEqual(download.pendingTiles, 2)
+        StubTileServer.reset()
+        return download
+    }
+
+    /// The tiles in a region file.
+    private func tiles(in file: URL) throws -> Set<TileCoordinate> {
+        let store = TileStore(path: file.path)
+        try store.open()
+        defer { store.close() }
+        return try store.storedTiles()
+    }
+
+    /// Only the missing tiles are asked for. They are added to a copy; the region's own file
+    /// may be open in a map or on its way to the watch.
+    func testCompletingARegionFetchesOnlyTheMissingTiles() async throws {
+        let first = try await downloadWithTwoGaps()
+        let completed = try await makeDownloader().completeRegion(region(first, 0...1), fileURL: first.fileURL)
+
+        XCTAssertEqual(StubTileServer.requests.sorted(), Array(zoomOneTiles.prefix(2)))
+        XCTAssertEqual(completed.storedTiles, 5)
+        XCTAssertEqual(completed.pendingTiles, 0)
+        XCTAssertNil(completed.missingTilesNote)
+        XCTAssertNotEqual(completed.fileURL, first.fileURL)
+        XCTAssertEqual(try tiles(in: completed.fileURL).count, 5)
+        XCTAssertEqual(try tiles(in: first.fileURL).count, 3)
+    }
+
+    /// A tile the server refuses for good is not worth another try, one it is too busy for is.
+    func testCompletingARegionKeepsWhatItGotAndCountsWhatIsLeft() async throws {
+        let first = try await downloadWithTwoGaps()
+        StubTileServer.queue([.status(404)], for: zoomOneTiles[0])
+        let refused = try await makeDownloader().completeRegion(region(first, 0...1), fileURL: first.fileURL)
+        XCTAssertEqual(refused.storedTiles, 4)
+        XCTAssertEqual(refused.pendingTiles, 0)
+
+        StubTileServer.queue(Array(repeating: .status(503), count: 4), for: zoomOneTiles[0])
+        let busy = try await makeDownloader().completeRegion(region(first, 0...1), fileURL: first.fileURL)
+        XCTAssertEqual(busy.storedTiles, 4)
+        XCTAssertEqual(busy.pendingTiles, 1)
+    }
+
+    /// Without a network there is nothing to add, but the region is still to be completed.
+    func testCompletingARegionWithoutANetworkChangesNothing() async throws {
+        let first = try await downloadWithTwoGaps()
+        cutTheNetwork(for: zoomOneTiles)
+        let completed = try await makeDownloader().completeRegion(region(first, 0...1), fileURL: first.fileURL)
+        XCTAssertEqual(completed.storedTiles, 3)
+        XCTAssertEqual(completed.pendingTiles, 2)
+    }
+
+    /// A complete region needs no request and no copy.
+    func testCompletingACompleteRegionAsksForNothing() async throws {
+        let first = try await makeDownloader().downloadRegion(request(0...1)) { _ in }
+        StubTileServer.reset()
+        let completed = try await makeDownloader().completeRegion(region(first, 0...1), fileURL: first.fileURL)
+        XCTAssertEqual(completed.fileURL, first.fileURL)
+        XCTAssertEqual(completed.pendingTiles, 0)
+        XCTAssertEqual(StubTileServer.requests, [])
+    }
+
+    /// A file that does not name one of the app's servers cannot be completed.
+    func testARegionOfAnUnknownMapSourceHasNothingLeftToGet() async throws {
+        let file = tempDir.appendingPathComponent("foreign.mbtiles")
+        let store = try WritableTileStore(path: file.path, metadata: ["attribution": "Somebody else"])
+        try store.insertTile(TileCoordinate(x: 0, y: 0, z: 0), data: StubTileServer.tile)
+        // Older versions of the app stored an empty answer as if it were the tile
+        try store.insertTile(TileCoordinate(x: 0, y: 0, z: 1), data: Data())
+        store.close()
+        let foreign = Region(
+            name: "Foreign", boundingBox: request(0...1).boundingBox, zoomLevels: 0...1, tileCount: 2,
+            fileSizeBytes: 0
+        )
+
+        let completed = try await makeDownloader().completeRegion(foreign, fileURL: file)
+        XCTAssertEqual(completed.storedTiles, 1)
+        XCTAssertEqual(completed.pendingTiles, 0)
+        XCTAssertEqual(StubTileServer.requests, [])
+    }
+
+    /// The user's download comes first; the completion goes on at its next attempt.
+    func testACompletionGivesWayToADownload() async throws {
+        let first = try await downloadWithTwoGaps()
+        StubTileServer.queue([.silence], for: "/2/0/0.png")
+        let asked = expectation(description: "the download runs")
+        asked.assertForOverFulfill = false
+        StubTileServer.onRequest = { asked.fulfill() }
+        let downloader = makeDownloader()
+        let other = request(2...2)
+        let download = Task { try await downloader.downloadRegion(other) { _ in } }
+        await fulfillment(of: [asked], timeout: 5)
+
+        let completed = try await makeDownloader().completeRegion(region(first, 0...1), fileURL: first.fileURL)
+
+        XCTAssertEqual(completed.pendingTiles, 2)
+        XCTAssertEqual(StubTileServer.requests.filter { $0.hasPrefix("/1/") }, [])
+        download.cancel()
+        _ = await download.result
+    }
+
+    /// A cancelled completion leaves the region's file as it was and no copy behind.
+    func testACancelledCompletionLeavesNoCopy() async throws {
+        let first = try await downloadWithTwoGaps()
+        let listed = region(first, 0...1)
+        let downloader = makeDownloader()
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await downloader.completeRegion(listed, fileURL: first.fileURL)
+        }
+        let error = await errorThrown { try await task.value }
+        XCTAssertTrue(error is CancellationError, "\(String(describing: error))")
+        XCTAssertEqual(try tiles(in: first.fileURL).count, 3)
+        let copies = tempDir.appendingPathComponent("RegionCompletion").path
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: copies), [])
     }
 }
 

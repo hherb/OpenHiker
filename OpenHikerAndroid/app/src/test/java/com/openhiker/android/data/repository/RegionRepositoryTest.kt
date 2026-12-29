@@ -89,6 +89,19 @@ class RegionRepositoryTest {
     }
 
     @Test
+    fun `updateTiles changes only the tile counts of a listed region`() = runTest {
+        repository().apply { save(regionA); save(regionB); rename("region-a", "Tyrol") }
+
+        repository().updateTiles("region-a", tileCount = 1600, pendingTiles = 7)
+        repository().updateTiles("deleted meanwhile", tileCount = 1, pendingTiles = 0)
+
+        assertEquals(
+            listOf(regionA.copy(name = "Tyrol", tileCount = 1600, pendingTiles = 7), regionB),
+            repository().also { it.loadAll() }.regions.value
+        )
+    }
+
+    @Test
     fun `an unreadable list is reported and never written over`() = runTest {
         metadataFile.writeText("[{ not json")
         val repo = repository()

@@ -13,6 +13,9 @@
 		1A0000010000000000000004 /* RegionSelectorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0000010000000000000004 /* RegionSelectorView.swift */; };
 		1A0000010000000000000005 /* TileDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0000010000000000000005 /* TileDownloader.swift */; };
 		1A0000010000000000000006 /* WatchTransferManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0000010000000000000006 /* WatchTransferManager.swift */; };
+		1A0000010000000000000067 /* RegionCompleter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0000010000000000000067 /* RegionCompleter.swift */; };
+		1C0000010000000000000035 /* RegionCompleter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0000010000000000000067 /* RegionCompleter.swift */; };
+		1D000001000000000000000B /* RegionCompleterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D000001000000000000000B /* RegionCompleterTests.swift */; };
 		1A0000010000000000000007 /* RegionStorage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0000010000000000000007 /* RegionStorage.swift */; };
 		1A0000010000000000000008 /* AddWaypointView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0000010000000000000008 /* AddWaypointView.swift */; };
 		1A0000010000000000000009 /* WaypointDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2A0000010000000000000009 /* WaypointDetailView.swift */; };
@@ -229,6 +232,8 @@
 		2A0000010000000000000004 /* RegionSelectorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RegionSelectorView.swift; sourceTree = "<group>"; };
 		2A0000010000000000000005 /* TileDownloader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TileDownloader.swift; sourceTree = "<group>"; };
 		2A0000010000000000000006 /* WatchTransferManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchTransferManager.swift; sourceTree = "<group>"; };
+		2A0000010000000000000067 /* RegionCompleter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RegionCompleter.swift; sourceTree = "<group>"; };
+		2D000001000000000000000B /* RegionCompleterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RegionCompleterTests.swift; sourceTree = "<group>"; };
 		2A0000010000000000000007 /* RegionStorage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RegionStorage.swift; sourceTree = "<group>"; };
 		2A0000010000000000000008 /* AddWaypointView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddWaypointView.swift; sourceTree = "<group>"; };
 		2A0000010000000000000009 /* WaypointDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WaypointDetailView.swift; sourceTree = "<group>"; };
@@ -464,6 +469,7 @@
 				2A0000010000000000000005 /* TileDownloader.swift */,
 				2A0000010000000000000006 /* WatchTransferManager.swift */,
 				2A0000010000000000000007 /* RegionStorage.swift */,
+				2A0000010000000000000067 /* RegionCompleter.swift */,
 				2A0000010000000000000033 /* ProtobufReader.swift */,
 				2A0000010000000000000034 /* PBFParser.swift */,
 				2A0000010000000000000035 /* ElevationDataManager.swift */,
@@ -688,6 +694,7 @@
 				2D0000010000000000000008 /* RegionStorageTests.swift */,
 				2D0000010000000000000009 /* PeerTransferServiceTests.swift */,
 				2D000001000000000000000A /* TileDownloaderTests.swift */,
+				2D000001000000000000000B /* RegionCompleterTests.swift */,
 			);
 			path = OpenHikerTests;
 			sourceTree = "<group>";
@@ -859,6 +866,7 @@
 				1A0000010000000000000005 /* TileDownloader.swift in Sources */,
 				1A0000010000000000000006 /* WatchTransferManager.swift in Sources */,
 				1A0000010000000000000007 /* RegionStorage.swift in Sources */,
+				1A0000010000000000000067 /* RegionCompleter.swift in Sources */,
 				1A0000010000000000000010 /* TileStore.swift in Sources */,
 				1A0000010000000000000011 /* TileCoordinate.swift in Sources */,
 				1A0000010000000000000012 /* Region.swift in Sources */,
@@ -1017,6 +1025,7 @@
 				1C0000010000000000000021 /* ElevationProfileView.swift in Sources */,
 				1C0000010000000000000022 /* TileDownloader.swift in Sources */,
 				1C0000010000000000000023 /* RegionStorage.swift in Sources */,
+				1C0000010000000000000035 /* RegionCompleter.swift in Sources */,
 				1C0000010000000000000024 /* ProtobufReader.swift in Sources */,
 				1C0000010000000000000025 /* PBFParser.swift in Sources */,
 				1C0000010000000000000026 /* ElevationDataManager.swift in Sources */,
@@ -1049,6 +1058,7 @@
 				1D0000010000000000000008 /* RegionStorageTests.swift in Sources */,
 				1D0000010000000000000009 /* PeerTransferServiceTests.swift in Sources */,
 				1D000001000000000000000A /* TileDownloaderTests.swift in Sources */,
+				1D000001000000000000000B /* RegionCompleterTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

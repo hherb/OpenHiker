@@ -67,7 +67,8 @@ internal class TileServerGate(
      */
     fun pause(waitMs: Long) {
         val isLonger = synchronized(this) {
-            val until = nowMs() + waitMs
+            val now = nowMs()
+            val until = now + waitMs.coerceAtMost(Long.MAX_VALUE - now)
             (until > pausedUntilMs).also { if (it) pausedUntilMs = until }
         }
         if (isLonger) onPause()

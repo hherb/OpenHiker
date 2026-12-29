@@ -683,8 +683,7 @@ struct RegionSelectorView: View {
                     // Save the region to storage
                     let region = regionStorage.createRegion(
                         from: request,
-                        mbtilesURL: download.fileURL,
-                        tileCount: download.storedTiles,
+                        download: download,
                         hasRoutingData: routingDataBuilt
                     )
                     try regionStorage.saveDownloadedRegion(region)
@@ -698,6 +697,7 @@ struct RegionSelectorView: View {
                     isDownloading = false
                     downloadProgress = nil
                     missingTilesNote = download.missingTilesNote
+                    RegionCompleter.shared.downloadEnded(download)
                     print("Download complete: \(download.fileURL.path)")
                 }
             } catch {

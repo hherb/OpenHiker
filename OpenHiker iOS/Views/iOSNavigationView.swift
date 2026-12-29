@@ -587,8 +587,7 @@ struct iOSNavigationView: View {
                 try await MainActor.run {
                     let savedRegion = regionStorage.createRegion(
                         from: request,
-                        mbtilesURL: download.fileURL,
-                        tileCount: download.storedTiles,
+                        download: download,
                         hasRoutingData: routingDataBuilt
                     )
                     try regionStorage.saveDownloadedRegion(savedRegion)
@@ -608,6 +607,7 @@ struct iOSNavigationView: View {
                     downloadProgress = nil
                     downloadTask = nil
                     missingTilesNote = download.missingTilesNote
+                    RegionCompleter.shared.downloadEnded(download)
                 }
             } catch {
                 print("Download failed: \(error.localizedDescription)")

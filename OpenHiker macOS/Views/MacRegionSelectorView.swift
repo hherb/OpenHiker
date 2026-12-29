@@ -552,8 +552,7 @@ struct MacRegionSelectorView: View {
                 try await MainActor.run {
                     let savedRegion = regionStorage.createRegion(
                         from: request,
-                        mbtilesURL: download.fileURL,
-                        tileCount: download.storedTiles,
+                        download: download,
                         hasRoutingData: routingDataBuilt
                     )
                     try regionStorage.saveDownloadedRegion(savedRegion)
@@ -567,6 +566,7 @@ struct MacRegionSelectorView: View {
                     downloadProgress = nil
                     regionName = ""
                     missingTilesNote = download.missingTilesNote
+                    RegionCompleter.shared.downloadEnded(download)
                 }
             } catch {
                 await MainActor.run {

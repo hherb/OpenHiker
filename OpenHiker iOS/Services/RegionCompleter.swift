@@ -1,0 +1,171 @@
+// Copyright (C) 2024-2026 Dr Horst Herb
+//
+// This file is part of OpenHiker.
+//
+// OpenHiker is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published
+// by the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// OpenHiker is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with OpenHiker. If not, see <https://www.gnu.org/licenses/>.
+
+import Foundation
+
+/// Gets the map tiles that are missing from downloaded regions, until none is left.
+///
+/// A download on a poor connection is kept with the tiles it got. While the app is open, this
+/// class goes over all incomplete regions, adds what it can, and tries again every
+/// ``retryInterval`` seconds. A region keeps its id, its name and its place in the list. The
+/// app calls ``start(after:)`` whenever it comes to the foreground.
+///
+/// Android does the same in a background worker (`RegionCompletionWorker`).
+@MainActor
+final class RegionCompleter {
+    /// The instance the app uses. On iOS it sends a completed region to the watch again.
+    static let shared: RegionCompleter = {
+        let downloader = TileDownloader()
+        return RegionCompleter(
+            storage: .shared,
+            complete: { try await downloader.completeRegion($0, fileURL: $1) },
+            onCompleted: { region in
+                #if os(iOS)
+                WatchConnectivityManager.shared.transferMBTilesFile(
+                    at: RegionStorage.shared.mbtilesURL(for: region), metadata: RegionMetadata(from: region)
+                )
+                #endif
+            }
+        )
+    }()
+
+    /// Seconds between two attempts.
+    static let retryInterval: TimeInterval = 15 * 60
+
+    /// Holds the regions and their files.
+    private let storage: RegionStorage
+
+    /// Fetches the missing tiles of a region whose file is given.
+    private let complete: (Region, URL) async throws -> RegionTileDownload
+
+    /// Called with a region that just got the last tile it can get.
+    private let onCompleted: (Region) -> Void
+
+    /// Waits the given number of seconds before an attempt.
+    private let sleep: (TimeInterval) async throws -> Void
+
+    /// The clock that a pause the server asked for is measured with.
+    private let now: () -> ContinuousClock.Instant
+
+    /// Waits for the next attempt and makes it, again and again.
+    private var attempts: Task<Void, Never>?
+
+    /// Whether an attempt is being made now.
+    private var isCompleting = false
+
+    /// When the pause a map server asked for ends, or `nil` if none asked for one.
+    private var serverPauseEnd: ContinuousClock.Instant?
+
+    /// Creates a completer. The app uses ``shared``; tests pass their own values.
+    ///
+    /// - Parameters:
+    ///   - storage: Holds the regions and their files.
+    ///   - complete: Fetches the missing tiles of a region whose file is given.
+    ///   - sleep: Waits the given number of seconds before an attempt.
+    ///   - now: The clock that a pause the server asked for is measured with.
+    ///   - onCompleted: Called with a region that just got the last tile it can get.
+    init(
+        storage: RegionStorage,
+        complete: @escaping (Region, URL) async throws -> RegionTileDownload,
+        sleep: @escaping (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
+        now: @escaping () -> ContinuousClock.Instant = { .now },
+        onCompleted: @escaping (Region) -> Void
+    ) {
+        self.storage = storage
+        self.complete = complete
+        self.sleep = sleep
+        self.now = now
+        self.onCompleted = onCompleted
+    }
+
+    /// The regions that may lack tiles the server can still deliver. A region whose file is
+    /// gone is not among them.
+    private var incompleteRegions: [Region] {
+        storage.regions.filter {
+            $0.pendingTiles != 0
+                && FileManager.default.fileExists(atPath: storage.mbtilesURL(for: $0).path)
+        }
+    }
+
+    /// How many seconds a map server still wants to be left alone.
+    private var serverPauseLeft: TimeInterval {
+        guard let serverPauseEnd else { return 0 }
+        return max(0, now().duration(to: serverPauseEnd) / .seconds(1))
+    }
+
+    /// Makes an attempt to complete the regions, and more until no tile is left to get.
+    ///
+    /// It replaces the attempt that is being waited for. An attempt that runs already is left
+    /// alone. A pause the server asked for is always waited out.
+    ///
+    /// - Parameter delay: Seconds to wait before the first attempt.
+    func start(after delay: TimeInterval = 0) {
+        guard !isCompleting else { return }
+        attempts?.cancel()
+        attempts = Task {
+            var wait = max(delay, serverPauseLeft)
+            repeat {
+                do {
+                    if wait > 0 { try await sleep(wait) }
+                    try Task.checkCancellation()
+                } catch {
+                    return // Replaced by a newer start
+                }
+                await completeRegions()
+                wait = max(Self.retryInterval, serverPauseLeft)
+            } while !incompleteRegions.isEmpty
+        }
+    }
+
+    /// Plans an attempt if a download left tiles missing. Not at once: the server or the
+    /// network just gave a reason to stop.
+    ///
+    /// - Parameter download: The download that ended. Its region is on the list.
+    func downloadEnded(_ download: RegionTileDownload) {
+        guard download.pendingTiles > 0 else { return }
+        respectPause(of: download)
+        start(after: Self.retryInterval)
+    }
+
+    /// Remembers how long the server wants to be left alone.
+    private func respectPause(of download: RegionTileDownload) {
+        guard download.serverWait > serverPauseLeft else { return }
+        serverPauseEnd = now() + .seconds(download.serverWait)
+    }
+
+    /// Makes one attempt to complete each region. A failure is logged and does not stop the
+    /// others; the next attempt tries that region again.
+    private func completeRegions() async {
+        isCompleting = true
+        defer { isCompleting = false }
+        storage.loadRegions()
+        for region in incompleteRegions where serverPauseLeft == 0 {
+            let fileURL = storage.mbtilesURL(for: region)
+            do {
+                let download = try await complete(region, fileURL)
+                respectPause(of: download)
+                let gotNewFile = download.fileURL != fileURL
+                guard let saved = try storage.saveCompletedTiles(download, for: region.id) else { continue }
+                print("Region \(region.id): \(download.storedTiles) of \(download.totalTiles) tiles, "
+                    + "\(download.pendingTiles) to go. \(download.failure?.cause ?? "")")
+                if gotNewFile && download.pendingTiles == 0 { onCompleted(saved) }
+            } catch {
+                print("Region \(region.id) could not be completed: \(error.localizedDescription)")
+            }
+        }
+    }
+}

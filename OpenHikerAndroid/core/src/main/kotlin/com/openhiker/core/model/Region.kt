@@ -93,6 +93,9 @@ data class Region(
  * @property maxZoom Maximum zoom level.
  * @property tileCount Total tiles across all zoom levels.
  * @property hasRoutingData Whether a routing database exists.
+ * @property pendingTiles How many missing tiles are worth asking the tile server for
+ *   again. Tiles it refuses for good are not counted. Null for a region stored before the
+ *   app kept this number; use [tilesToFetch].
  */
 @Serializable
 data class RegionMetadata(
@@ -102,10 +105,20 @@ data class RegionMetadata(
     val minZoom: Int,
     val maxZoom: Int,
     val tileCount: Int,
-    val hasRoutingData: Boolean = false
+    val hasRoutingData: Boolean = false,
+    val pendingTiles: Int? = null
 ) {
     /** Zoom level range as an IntRange. */
     val zoomLevels: IntRange get() = minZoom..maxZoom
+
+    /** How many tiles the app still tries to get for this region; 0 if it is complete. */
+    val tilesToFetch: Int
+        get() = pendingTiles
+            ?: (TileRange.estimateTileCount(boundingBox, zoomLevels) - tileCount).coerceAtLeast(0)
+
+    /** Every tile the region should have, lowest zoom level first. */
+    fun allTiles(): List<TileCoordinate> =
+        zoomLevels.flatMap { zoom -> TileRange.fromBoundingBox(boundingBox, zoom).allTiles() }
 
     /**
      * Checks whether this region could hold a tile, without opening its tile file.
