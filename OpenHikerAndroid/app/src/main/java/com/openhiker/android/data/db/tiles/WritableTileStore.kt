@@ -101,7 +101,7 @@ class WritableTileStore(private val path: String) : Closeable {
     /**
      * Opens an existing MBTiles file to add tiles to it.
      *
-     * Unlike [create] it never makes a new file: the region may have been deleted.
+     * Unlike [create] it never makes a new file.
      *
      * @throws TileStoreError.DatabaseError If the file does not exist or cannot be opened.
      */

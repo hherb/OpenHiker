@@ -176,6 +176,18 @@ class RegionTileLookupTest {
     }
 
     @Test
+    fun `a region that got more tiles is opened again`() {
+        regions += listOf(region("a"), region("b"))
+        lookup.tile("opentopomap", inside)
+
+        regions[0] = region("a").copy(pendingTiles = 0)
+        lookup.tile("opentopomap", inside)
+
+        assertEquals(listOf("a"), closed)
+        assertEquals(listOf("a", "b", "a"), opens)
+    }
+
+    @Test
     fun `a removed region is closed and no longer read`() {
         regions += region("a")
         tiles["a"] = bytes

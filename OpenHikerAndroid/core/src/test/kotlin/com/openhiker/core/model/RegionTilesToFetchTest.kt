@@ -52,6 +52,16 @@ class RegionTilesToFetchTest {
     }
 
     @Test
+    fun `the note tells how many tiles are missing and whether the app tries to get them`() {
+        val keepsTrying = "OpenHiker keeps trying to get"
+        assertNull(world(tileCount = 5, pendingTiles = 0).missingTilesNote)
+        assertEquals("1 map tile is missing. $keepsTrying it.", world(4, 1).missingTilesNote)
+        assertEquals("2 map tiles are missing. $keepsTrying them.", world(3, 2).missingTilesNote)
+        assertEquals("1 map tile is missing and cannot be downloaded.", world(4, 0).missingTilesNote)
+        assertEquals("2 map tiles are missing and cannot be downloaded.", world(3, 0).missingTilesNote)
+    }
+
+    @Test
     fun `a region stored before pending tiles were counted misses what its count lacks`() {
         val stored = """{"id":"w","name":"World","boundingBox":{"north":80.0,"south":-80.0,
             "east":179.0,"west":-179.0},"minZoom":0,"maxZoom":1,"tileCount":3}"""

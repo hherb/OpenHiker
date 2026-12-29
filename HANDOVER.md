@@ -24,13 +24,16 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
   app adds the missing ones later under the same region id. `pendingTiles` in the region list counts the missing
   tiles worth another try (not those refused for good); null means an older region whose file is checked once.
   Android: `TileDownloadService.completeRegions`, run by `RegionCompletionWorker` with a network, also while the
-  app is closed. Apple: `RegionCompleter`, only while the app runs; it fills a copy of the file
-  (`TileDownloader.completeRegion`) that replaces the original in one step
-  (`RegionStorage.saveCompletedTiles`), and iOS then sends the region to the watch again. Both give way to a
+  app is closed. Apple: `RegionCompleter`, only while the app runs (`TileDownloader.completeRegion`,
+  `RegionStorage.saveCompletedTiles`); iOS then sends the region to the watch again. Both fill a copy of the file
+  that replaces the original in one step. Never write to a listed region's file: on Android an open offline map
+  could crash. A stale `-journal` next to the copy would damage it, so both empty the copy's folder first. An
+  Android file from before 2026-12-24 does not name its map source and is not completed. Both give way to a
   download the user starts and wait out the server's pause. Tests: `RegionCompleterTests`,
   `TileDownloaderTests`, `RegionStorageTests`; on Android the completion loop itself is untested (#120). Details
-  and open points: `docs/TODO/<platform>/incomplete-region-completion.md`. **Still to do:** see on a real iPhone
-  and watch that a completed region replaces the watch's copy.
+  and open points: `docs/TODO/<platform>/incomplete-region-completion.md`. Follow-ups: #149 (refused tiles),
+  #150 (device errors are not shown). **Still to do:** see on a real iPhone and watch that a completed region
+  replaces the watch's copy, also while that map is on screen.
 - **Android tiles** (PRs #118, #119). A region download fetches up to 18 tiles at once (6 per host, a new
   request at most every 50 ms; `mapConcurrently`) and writes them in batches of 150, one transaction per
   batch. Browsing and downloading load tiles through one lookup: a downloaded region of the same map source
@@ -307,10 +310,10 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
 
 | Gate | Command (see `.claude/skills/nextsession/SKILL.md`) | Result |
 |---|---|---|
-| iOS tests (`OpenHikerTests`) | `xcodebuild test … -scheme OpenHiker` on `iPhone 17,OS=27.0` | **236/236 pass** (2026-12-29) |
+| iOS tests (`OpenHikerTests`) | `xcodebuild test … -scheme OpenHiker` on `iPhone 17,OS=27.0` | **245/245 pass** (2026-12-29) |
 | watchOS build | `… -scheme 'OpenHiker Watch App'` on `Apple Watch Ultra 3 (49mm),OS=26.5` | builds |
 | macOS build | `… -scheme 'OpenHiker macOS' -destination 'platform=macOS'` | builds |
-| Android tests | `cd OpenHikerAndroid && ./gradlew test --continue` | all pass (`:core` 359/359, `:app` 366/366 per variant; 2026-12-29) |
+| Android tests | `cd OpenHikerAndroid && ./gradlew test --continue` | all pass (`:core` 360/360, `:app` 371/371 per variant; 2026-12-29) |
 
 The older destinations (iPhone 16 Pro, Apple Watch Ultra 2) only have old runtimes installed (iOS 18.4, watchOS
 11.x), and the iPhone 16 Pro run failed to find a destination (exit 70). CLAUDE.md and the skills now pin current

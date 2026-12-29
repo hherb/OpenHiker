@@ -37,7 +37,7 @@ import kotlinx.serialization.Serializable
  * @property minZoom Minimum zoom level of downloaded tiles.
  * @property maxZoom Maximum zoom level of downloaded tiles.
  * @property createdAt ISO-8601 timestamp of when the region was downloaded.
- * @property tileCount Total number of tiles across all zoom levels.
+ * @property tileCount Number of tiles in the region's file, across all zoom levels.
  * @property fileSizeBytes Size of the MBTiles file on disk.
  * @property hasRoutingData Whether a routing database exists for this region.
  */
@@ -91,7 +91,7 @@ data class Region(
  * @property boundingBox Geographic extent.
  * @property minZoom Minimum zoom level.
  * @property maxZoom Maximum zoom level.
- * @property tileCount Total tiles across all zoom levels.
+ * @property tileCount Number of tiles in the region's file, across all zoom levels.
  * @property hasRoutingData Whether a routing database exists.
  * @property pendingTiles How many missing tiles are worth asking the tile server for
  *   again. Tiles it refuses for good are not counted. Null for a region stored before the
@@ -111,10 +111,28 @@ data class RegionMetadata(
     /** Zoom level range as an IntRange. */
     val zoomLevels: IntRange get() = minZoom..maxZoom
 
-    /** How many tiles the app still tries to get for this region; 0 if it is complete. */
-    val tilesToFetch: Int
-        get() = pendingTiles
-            ?: (TileRange.estimateTileCount(boundingBox, zoomLevels) - tileCount).coerceAtLeast(0)
+    /**
+     * How many tiles the app still tries to get for this region; 0 if none is left to get.
+     * Estimated from the region's size while [pendingTiles] is not known.
+     */
+    val tilesToFetch: Int get() = pendingTiles ?: missingTiles
+
+    /** How many of the region's tiles its file lacks. */
+    private val missingTiles: Int
+        get() = (TileRange.estimateTileCount(boundingBox, zoomLevels) - tileCount).coerceAtLeast(0)
+
+    /**
+     * Tells the user that tiles are missing and whether the app tries to get them, or null if
+     * the region has them all.
+     */
+    val missingTilesNote: String?
+        get() = when {
+            tilesToFetch == 1 -> "1 map tile is missing. OpenHiker keeps trying to get it."
+            tilesToFetch > 0 -> "$tilesToFetch map tiles are missing. OpenHiker keeps trying to get them."
+            missingTiles == 1 -> "1 map tile is missing and cannot be downloaded."
+            missingTiles > 0 -> "$missingTiles map tiles are missing and cannot be downloaded."
+            else -> null
+        }
 
     /** Every tile the region should have, lowest zoom level first. */
     fun allTiles(): List<TileCoordinate> =

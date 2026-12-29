@@ -57,15 +57,17 @@ After selecting your region:
 ## During Download
 
 - A progress bar shows the download status
-- Tiles are downloaded at a polite rate (100ms between tiles) to respect the tile server's usage policy
+- Tiles are downloaded at a polite rate (50ms between tiles) to respect the tile server's usage policy
 - You can continue using the app while downloading
 - Downloads can be cancelled if needed
 
 A tile that fails because of the network or a busy server is asked for again up to three times. If some
-tiles still cannot be had, the region is saved without them, and an alert says how many are missing. If
-the network is gone or no tile arrives at all, the download stops and an alert says why. Without a
-connection this can take up to five minutes. Start the download again when you are back online: the
-tiles already fetched are kept, so only the rest is downloaded.
+tiles still cannot be had, or the network is lost midway, the region is saved without them, and an alert
+says how many are missing and why. You do not have to download it again: OpenHiker keeps trying to get them
+while it is open, and the region list shows how many are still missing.
+
+If no tile arrives at all, the download fails and an alert says why. Without a connection this can take up
+to five minutes. Start the download again when you are back online.
 
 ## After Download
 

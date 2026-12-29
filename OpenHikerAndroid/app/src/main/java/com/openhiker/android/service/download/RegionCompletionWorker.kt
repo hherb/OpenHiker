@@ -40,7 +40,8 @@ import java.util.concurrent.TimeUnit
  * WorkManager runs it only with a network, also after the app or the device was restarted.
  * After an attempt that leaves tiles missing it tries again, first after [RETRY_MINUTES]
  * minutes and then at growing intervals (up to 5 hours). WorkManager stops an attempt after
- * 10 minutes; the tiles it got are kept and the next attempt goes on from there.
+ * 10 minutes; the tiles it got are kept (see [TileDownloadService.completeRegions]) and the
+ * next attempt goes on from there.
  *
  * @param context Application context.
  * @param params Worker parameters from WorkManager.
@@ -55,12 +56,15 @@ class RegionCompletionWorker @AssistedInject constructor(
 
     /** Runs one attempt. Returns retry if tiles are left that are worth another one. */
     override suspend fun doWork(): Result = try {
+        isRunning = true
         if (downloadService.completeRegions()) Result.success() else Result.retry()
     } catch (e: CancellationException) {
         throw e // WorkManager stopped the work (network lost, time used up)
     } catch (e: Exception) {
         Log.e(TAG, "Completing the regions failed", e)
         Result.retry()
+    } finally {
+        isRunning = false
     }
 
     companion object {
@@ -72,16 +76,24 @@ class RegionCompletionWorker @AssistedInject constructor(
         /** Minutes until the second attempt; WorkManager doubles them for each further one. */
         const val RETRY_MINUTES = 15L
 
+        /** Whether an attempt is being made now. */
+        @Volatile
+        private var isRunning = false
+
+        /** Tries at once to complete the regions, unless an attempt is running already. */
+        fun runNow(context: Context) {
+            if (!isRunning) schedule(context, delayMinutes = 0)
+        }
+
         /**
          * Schedules an attempt to complete the regions. Does nothing much if none is incomplete.
          *
-         * Replaces a scheduled attempt, so opening the app does not have to wait for one
-         * that is hours away.
+         * Replaces an attempt that is scheduled for later or running.
          *
          * @param context Any context.
          * @param delayMinutes Minutes to wait before the first attempt.
          */
-        fun schedule(context: Context, delayMinutes: Long = 0) {
+        fun schedule(context: Context, delayMinutes: Long) {
             val request = OneTimeWorkRequestBuilder<RegionCompletionWorker>()
                 .setConstraints(
                     Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()

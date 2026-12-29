@@ -56,8 +56,8 @@ OpenHiker/
 ├── OpenHiker iOS/           ← iPhone & iPad companion app
 │   ├── App/                 ← Entry point (OpenHikerApp) + root ContentView (adaptive TabView / NavigationSplitView)
 │   ├── Views/               ← SwiftUI views (region selector, route planning, hike review, community, export, waypoints)
-│   └── Services/            ← TileDownloader (actor), WatchTransferManager, RegionStorage, OSMDataDownloader,
-│                              PBFParser, ProtobufReader, RoutingGraphBuilder, ElevationDataManager, PDFExporter
+│   └── Services/            ← TileDownloader (actor), RegionCompleter, WatchTransferManager, RegionStorage,
+│                              OSMDataDownloader, PBFParser, ProtobufReader, RoutingGraphBuilder, ElevationDataManager, PDFExporter
 │
 ├── OpenHiker watchOS/       ← Apple Watch standalone app
 │   ├── App/                 ← Entry point (OpenHikerWatchApp) + WatchContentView (4-tab vertically-paged interface)
@@ -249,7 +249,7 @@ The watch map is rendered with **SpriteKit** (`MapScene`), not SwiftUI. This is 
 
 `TileDownloader` uses Swift's `actor` isolation for thread-safe concurrent downloads. It uses **subdomain rotation** across `a`/`b`/`c` tile server hosts to increase effective concurrency (URLSession limits connections per host, so 3 subdomains × 6 connections = up to 18 concurrent requests). Individual network requests are throttled to **~20/sec** (50ms spacing) to stay polite to tile servers, while cache hits bypass throttling entirely. The tile cache in `Library/Caches/TileCache/` avoids re-downloading tiles across sessions.
 
-A failed tile is asked for up to four times when the answer may change (no answer, an empty tile or a 2xx answer that is no image, 408, 429, 5xx), waiting 2 s, 4 s and 8 s, or as long as `Retry-After` asks if that is longer. A tile that would have to wait more than a minute is given up. A tile the server refuses (403, 404) is asked for once. A 2xx answer is a tile only if its `Content-Type` starts with `image/` or its body starts with the PNG signature (`TileDownloader.isTileImage`), so an error page sent with status 200 is not stored. Tiles that are given up are left out and counted, and the user is told how many are missing. A download that gets no tile, loses the network or is cancelled deletes its `.mbtiles` file.
+A failed tile is asked for up to four times when the answer may change (no answer, an empty tile or a 2xx answer that is no image, 408, 429, 5xx), waiting 2 s, 4 s and 8 s, or as long as `Retry-After` asks if that is longer. When the server asks for a pause (429, or a retryable answer with `Retry-After`), all tiles of the download wait. If it asks for more than a minute, or keeps asking without delivering a tile, it is not asked again. A tile the server refuses (403, 404) is asked for once. A 2xx answer is a tile only if its `Content-Type` starts with `image/` or its body starts with the PNG signature (`TileDownloader.isTileImage`), so an error page sent with status 200 is not stored. Tiles that are given up are left out and counted, and the user is told how many are missing and why. `RegionCompleter` fetches them later, while the app is open. A download that gets no tile at all or is cancelled deletes its `.mbtiles` file; one that loses the network midway keeps the tiles it has.
 
 ### OSM PBF parsing pipeline
 

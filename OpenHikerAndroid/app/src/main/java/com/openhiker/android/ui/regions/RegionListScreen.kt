@@ -342,10 +342,9 @@ private fun RegionCard(
                 )
             }
 
-            if (item.metadata.tilesToFetch > 0) {
+            item.metadata.missingTilesNote?.let { note ->
                 Text(
-                    text = "${item.metadata.tilesToFetch} map tiles are missing. " +
-                        "OpenHiker keeps trying to get them.",
+                    text = note,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error
                 )

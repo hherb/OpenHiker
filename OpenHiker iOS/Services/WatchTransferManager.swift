@@ -151,6 +151,9 @@ final class WatchConnectivityManager: NSObject, ObservableObject {
     /// 2. The routing graph database (if the region has routing data)
     /// 3. All ``PlannedRoute`` objects whose `regionId` matches this region
     ///
+    /// If the region lacks tiles, ``RegionCompleter`` tries to get them at once and sends the
+    /// region again when it has them.
+    ///
     /// - Parameters:
     ///   - region: The ``Region`` to transfer.
     ///   - storage: The ``RegionStorage`` instance to read files from.
@@ -732,6 +735,7 @@ extension WatchConnectivityManager: WCSessionDelegate {
                     )
                 }
             } catch {
+                await RegionCompleter.shared.downloadFailed(error)
                 print("Watch tile request failed: \(error.localizedDescription)")
             }
         }

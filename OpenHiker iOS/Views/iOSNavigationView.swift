@@ -618,6 +618,7 @@ struct iOSNavigationView: View {
                         downloadError = error
                         showingDownloadError = true
                         downloadTask = nil
+                        RegionCompleter.shared.downloadFailed(error)
                     }
                 }
             }

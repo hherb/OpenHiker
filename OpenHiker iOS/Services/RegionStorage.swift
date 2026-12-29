@@ -253,9 +253,10 @@ class RegionStorage: ObservableObject {
     /// Puts the file of a completed region in place of the one it was made from, and records
     /// the new tile counts.
     ///
-    /// The file is replaced in one step, so a map or a transfer that has the old one open
-    /// goes on reading that. Only the counts and the file size change on the stored region.
-    /// Call it on the main actor, where the views delete regions.
+    /// The file is replaced in one step, so nothing sees it half written. A map that has the
+    /// old one open opens the new one at the next tile (``TileStore/getTile(_:)``). Only the
+    /// counts and the file size change on the stored region. Call it on the main actor, where
+    /// the views delete regions.
     ///
     /// - Parameters:
     ///   - download: What ``TileDownloader/completeRegion(_:fileURL:)`` returned.
@@ -266,7 +267,10 @@ class RegionStorage: ObservableObject {
     func saveCompletedTiles(_ download: RegionTileDownload, for regionId: UUID) throws -> Region? {
         let listed: [Region] = try RegionListFile.load(from: metadataURL)
         guard let region = listed.first(where: { $0.id == regionId }) else {
-            try fileManager.removeItem(at: download.fileURL)
+            // Without new tiles this is the region's own file, which is deleted already
+            if fileManager.fileExists(atPath: download.fileURL.path) {
+                try fileManager.removeItem(at: download.fileURL)
+            }
             return nil
         }
         let fileURL = mbtilesURL(for: region)

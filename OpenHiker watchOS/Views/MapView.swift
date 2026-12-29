@@ -211,11 +211,20 @@ struct MapView: View {
             loadWaypoints()
         }
         .onReceive(NotificationCenter.default.publisher(for: .regionFileReceived)) { notification in
-            // Auto-load the received region if no map is currently displayed
-            guard mapScene == nil,
-                  let metadata = notification.userInfo?["regionMetadata"] as? RegionMetadata else {
+            guard let metadata = notification.userInfo?["regionMetadata"] as? RegionMetadata else { return }
+            // The region on screen came again with the tiles that were missing
+            if mapScene != nil, metadata.id == selectedRegion?.id {
+                do {
+                    try mapRenderer.reloadTiles(of: metadata)
+                    selectedRegion = metadata
+                } catch {
+                    errorMessage = "Could not show the updated map: \(error.localizedDescription)"
+                    showError = true
+                }
                 return
             }
+            // Auto-load the received region if no map is currently displayed
+            guard mapScene == nil else { return }
             // Only auto-load if the region covers the current GPS position
             if let coordinate = locationManager.currentLocation?.coordinate,
                metadata.contains(coordinate: coordinate) {

@@ -50,7 +50,8 @@ struct RegionTileDownload: Sendable {
     /// Why tiles are missing. `nil` if none is. If there were several reasons, the one that
     /// ended the requests, else the most frequent.
     let failure: TileFailure?
-    /// How many seconds the server wants to be left alone. 0 if it did not ask for that.
+    /// How many seconds the server is to be left alone. 0 if it did not end the requests by
+    /// asking for a pause.
     let serverWait: TimeInterval
 
     /// Tells the user how many tiles are missing and why, or `nil` if the file holds them all.
@@ -58,21 +59,22 @@ struct RegionTileDownload: Sendable {
         guard storedTiles < totalTiles else { return nil }
         let count = "\(totalTiles - storedTiles) of \(totalTiles) map tiles could not be downloaded."
         guard let failure else { return count }
-        return failure.mayChange
-            ? "\(count) \(failure.cause) OpenHiker keeps trying to get them while it is open."
-            : "\(count) \(failure.text)"
+        guard pendingTiles > 0 else { return "\(count) \(failure.text)" }
+        let pending = pendingTiles == totalTiles - storedTiles ? "them" : "\(pendingTiles) of them"
+        return "\(count) \(failure.cause) OpenHiker keeps trying to get \(pending) while it is open."
     }
 }
 
 /// Why ``TileDownloader`` could not download a region, apart from network and file errors.
 enum TileDownloadError: Error, LocalizedError {
-    /// The server delivered none of the region's tiles. `reason` tells the user why.
-    case noTiles(total: Int, reason: String)
+    /// The server delivered none of the region's tiles. `reason` tells the user why, and
+    /// `serverWait` how many seconds the server wants to be left alone.
+    case noTiles(total: Int, reason: String, serverWait: TimeInterval)
 
     /// The sentence shown to the user in the "Download Failed" alert.
     var errorDescription: String? {
         switch self {
-        case .noTiles(let total, let reason):
+        case .noTiles(let total, let reason, _):
             return "None of the \(total) map tiles could be downloaded. \(reason)"
         }
     }
@@ -369,8 +371,11 @@ actor TileDownloader {
         cause: "The map source has no address for them.", advice: "Choose another map source.", mayChange: false
     )
 
-    /// Ends a completion that gives way to a download the user started. Only logged.
-    private static let interrupted = TileFailure(cause: "Another download started.", advice: "", mayChange: true)
+    /// Ends a completion that gives way to a download the user started, or whose region was
+    /// deleted. Only logged.
+    private static let interrupted = TileFailure(
+        cause: "Another download started or the region was deleted.", advice: "", mayChange: true
+    )
 
     /// Decides whether a tile request that failed is tried again, and after how long.
     ///
@@ -512,7 +517,9 @@ actor TileDownloader {
         if let note = result.missingTilesNote { print("Region \(regionId): \(note)") }
         guard result.storedTiles > 0 else {
             throw download.networkError
-                ?? TileDownloadError.noTiles(total: tiles.count, reason: result.failure?.text ?? "")
+                ?? TileDownloadError.noTiles(
+                    total: tiles.count, reason: result.failure?.text ?? "", serverWait: result.serverWait
+                )
         }
         isFinished = true
 
@@ -525,7 +532,8 @@ actor TileDownloader {
     /// They are added to a copy, so nothing that reads the region's file sees it half
     /// written. The caller puts the copy in its place
     /// (``RegionStorage/saveCompletedTiles(_:for:)``). Every tile that arrives is kept, also
-    /// if others are still missing. The requests end as soon as the user starts a download.
+    /// if others are still missing. The requests end as soon as the user starts a download or
+    /// deletes the region. Only one completion may run at a time.
     ///
     /// - Parameters:
     ///   - region: The region.
@@ -545,7 +553,7 @@ actor TileDownloader {
         let download = RegionDownload(
             regionId: region.id, totalTiles: tiles.count, zoom: region.zoomLevels.lowerBound, progress: { _ in }
         )
-        download.givesWay = true
+        download.completedFile = fileURL
         download.storedTiles = tiles.count - missing.count
         guard !missing.isEmpty else { return download.result(fileURL: fileURL) }
         guard let server = TileServer.allCases.first(where: { $0.attribution == attribution }) else {
@@ -555,9 +563,12 @@ actor TileDownloader {
         }
 
         let copy = completionDirectory.appendingPathComponent(region.mbtilesFilename)
+        // If the app was ended during an earlier attempt, it left a copy and maybe its SQLite
+        // journal, which SQLite would play back into the new copy and so damage it
+        if FileManager.default.fileExists(atPath: completionDirectory.path) {
+            try FileManager.default.removeItem(at: completionDirectory)
+        }
         try FileManager.default.createDirectory(at: completionDirectory, withIntermediateDirectories: true)
-        // Left behind if the app was ended during an earlier attempt
-        if FileManager.default.fileExists(atPath: copy.path) { try FileManager.default.removeItem(at: copy) }
         try FileManager.default.copyItem(at: fileURL, to: copy)
         var isFinished = false
         defer { if !isFinished { Self.deleteFile(atPath: copy.path) } }
@@ -597,8 +608,8 @@ actor TileDownloader {
             // Process tiles in batches. With 3 subdomains × 6 connections each,
             // up to 18 requests can be in flight simultaneously.
             let batchSize = 150
-            // Commit transactions every ~500 tiles to limit SQLite WAL journal
-            // growth while still getting good bulk-insert performance.
+            // Commit transactions every ~500 tiles to limit the growth of
+            // SQLite's journal while still getting good bulk-insert performance.
             let commitInterval = 450
             var tilesSinceCommit = 0
 
@@ -650,7 +661,7 @@ actor TileDownloader {
                     download.finalFailure = Self.failure(status: nil, retryAfter: nil)
                 }
 
-                // Periodic commit to keep WAL journal small
+                // Periodic commit to keep SQLite's journal small
                 if tilesSinceCommit >= commitInterval {
                     try tileStore.commitTransaction()
                     try tileStore.beginTransaction()
@@ -743,10 +754,12 @@ actor TileDownloader {
         var failures: [TileFailure: Int] = [:]
         /// The error of the outage that ended the requests, or `nil` if there was none.
         var networkError: Error?
-        /// The wait the server asked for when that ended the requests, in seconds.
+        /// How long the server is to be left alone, in seconds, if its pause ended the requests:
+        /// as long as it asked for, but at least ``maxRetryWait``. Else 0.
         var serverWait: TimeInterval = 0
-        /// Whether the requests end when the user starts a download.
-        var givesWay = false
+        /// The file of the region that is being completed, or `nil` for a download the user
+        /// started. A completion ends when the user starts a download or this file is gone.
+        var completedFile: URL?
 
         /// Creates the state of a download that has no tiles yet.
         init(regionId: UUID, totalTiles: Int, zoom: Int, progress: @escaping (RegionDownloadProgress) -> Void) {
@@ -862,7 +875,8 @@ actor TileDownloader {
         var serverAnswered = false
         while true {
             try await waitForTurn(in: download)
-            if download.givesWay, Self.runningDownloads.withLock({ $0 }) > 0 {
+            if let file = download.completedFile, Self.runningDownloads.withLock({ $0 }) > 0
+                || !FileManager.default.fileExists(atPath: file.path) {
                 download.finalFailure = Self.interrupted
             }
             if let failure = download.finalFailure { return .refused(failure) }
@@ -909,7 +923,8 @@ actor TileDownloader {
                 if pauseLength > Self.maxRetryWait
                     || (wait == nil && download.deliveredTiles == deliveredBefore) {
                     download.finalFailure = Self.failure(status: status, retryAfter: serverWait)
-                    download.serverWait = max(download.serverWait, pauseLength)
+                    // Without a time the server still wants to be left alone for a while
+                    download.serverWait = max(download.serverWait, pauseLength, Self.maxRetryWait)
                 } else {
                     pause(download, for: pauseLength)
                 }

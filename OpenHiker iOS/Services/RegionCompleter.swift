@@ -27,7 +27,7 @@ import Foundation
 /// Android does the same in a background worker (`RegionCompletionWorker`).
 @MainActor
 final class RegionCompleter {
-    /// The instance the app uses. On iOS it sends a completed region to the watch again.
+    /// The instance the app uses. On iOS it sends a completed region to the watch.
     static let shared: RegionCompleter = {
         let downloader = TileDownloader()
         return RegionCompleter(
@@ -52,7 +52,8 @@ final class RegionCompleter {
     /// Fetches the missing tiles of a region whose file is given.
     private let complete: (Region, URL) async throws -> RegionTileDownload
 
-    /// Called with a region that just got the last tile it can get.
+    /// Called with a region that has no tile left to get: each missing one arrived or was
+    /// refused for good.
     private let onCompleted: (Region) -> Void
 
     /// Waits the given number of seconds before an attempt.
@@ -77,7 +78,7 @@ final class RegionCompleter {
     ///   - complete: Fetches the missing tiles of a region whose file is given.
     ///   - sleep: Waits the given number of seconds before an attempt.
     ///   - now: The clock that a pause the server asked for is measured with.
-    ///   - onCompleted: Called with a region that just got the last tile it can get.
+    ///   - onCompleted: Called with a region that has no tile left to get.
     init(
         storage: RegionStorage,
         complete: @escaping (Region, URL) async throws -> RegionTileDownload,
@@ -110,7 +111,7 @@ final class RegionCompleter {
     /// Makes an attempt to complete the regions, and more until no tile is left to get.
     ///
     /// It replaces the attempt that is being waited for. An attempt that runs already is left
-    /// alone. A pause the server asked for is always waited out.
+    /// alone. A pause the server asked for since the app was started is waited out.
     ///
     /// - Parameter delay: Seconds to wait before the first attempt.
     func start(after delay: TimeInterval = 0) {
@@ -137,14 +138,22 @@ final class RegionCompleter {
     /// - Parameter download: The download that ended. Its region is on the list.
     func downloadEnded(_ download: RegionTileDownload) {
         guard download.pendingTiles > 0 else { return }
-        respectPause(of: download)
+        respectPause(of: download.serverWait)
         start(after: Self.retryInterval)
     }
 
-    /// Remembers how long the server wants to be left alone.
-    private func respectPause(of download: RegionTileDownload) {
-        guard download.serverWait > serverPauseLeft else { return }
-        serverPauseEnd = now() + .seconds(download.serverWait)
+    /// Remembers the pause the server asked for when a download failed because of it.
+    ///
+    /// - Parameter error: What ``TileDownloader/downloadRegion(_:server:progress:)`` threw.
+    func downloadFailed(_ error: Error) {
+        if case TileDownloadError.noTiles(_, _, let serverWait) = error { respectPause(of: serverWait) }
+    }
+
+    /// Remembers that the server is to be left alone for `wait` seconds. A pause that already
+    /// lasts longer is kept.
+    private func respectPause(of wait: TimeInterval) {
+        guard wait > serverPauseLeft else { return }
+        serverPauseEnd = now() + .seconds(wait)
     }
 
     /// Makes one attempt to complete each region. A failure is logged and does not stop the
@@ -157,12 +166,13 @@ final class RegionCompleter {
             let fileURL = storage.mbtilesURL(for: region)
             do {
                 let download = try await complete(region, fileURL)
-                respectPause(of: download)
-                let gotNewFile = download.fileURL != fileURL
+                respectPause(of: download.serverWait)
+                // An earlier attempt may have put the file in place and failed to record it
+                let mayBeNew = download.fileURL != fileURL || region.pendingTiles != nil
                 guard let saved = try storage.saveCompletedTiles(download, for: region.id) else { continue }
                 print("Region \(region.id): \(download.storedTiles) of \(download.totalTiles) tiles, "
                     + "\(download.pendingTiles) to go. \(download.failure?.cause ?? "")")
-                if gotNewFile && download.pendingTiles == 0 { onCompleted(saved) }
+                if mayBeNew && download.pendingTiles == 0 { onCompleted(saved) }
             } catch {
                 print("Region \(region.id) could not be completed: \(error.localizedDescription)")
             }

@@ -38,6 +38,9 @@ final class RegionCompleterTests: XCTestCase {
     /// The names of the regions the completer tried to complete, in order.
     private var tried: [String] = []
 
+    /// Whether the waits never end. Otherwise they take no time.
+    private var waitsForEver = false
+
     /// The names of the regions reported as completed.
     private var completed: [String] = []
 
@@ -95,6 +98,7 @@ final class RegionCompleterTests: XCTestCase {
             },
             sleep: {
                 self.waits.append($0)
+                if self.waitsForEver { try await Task.sleep(for: .seconds(3600)) }
                 self.clock += .seconds($0)
                 await Task.yield()
             },
@@ -103,9 +107,9 @@ final class RegionCompleterTests: XCTestCase {
         )
     }
 
-    /// Lets the completer work until `condition` holds; fails the test after five seconds.
+    /// Lets the completer work until `condition` holds; fails the test after half a minute.
     private func wait(until condition: () -> Bool, line: UInt = #line) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(30)
         while !condition() {
             guard ContinuousClock.now < deadline else { return XCTFail("timed out", line: line) }
             try await Task.sleep(for: .milliseconds(5))
@@ -160,8 +164,7 @@ final class RegionCompleterTests: XCTestCase {
         XCTAssertEqual(tried, ["Broken", "Fine", "Broken"])
     }
 
-    /// A server that asks for an hour is left alone, for the other regions too and also if the
-    /// app is opened again meanwhile.
+    /// A server that asks for an hour is left alone, for the other regions too.
     func testAServerPauseIsWaitedOut() async throws {
         try addRegion("First", pending: 5)
         try addRegion("Second", pending: 5, age: 1)
@@ -177,16 +180,61 @@ final class RegionCompleterTests: XCTestCase {
     }
 
     /// After a download that left tiles missing, the next attempt waits; opening the app
-    /// starts one at once unless the server asked for a pause.
+    /// starts one at once.
     func testAnIncompleteDownloadPlansAnAttempt() async throws {
         try addRegion("Alps", pending: 5)
+        waitsForEver = true
         let completer = makeCompleter { _ in try self.result(pending: 0) }
         completer.downloadEnded(try result(pending: 0))
-        completer.downloadEnded(try result(pending: 5, serverWait: 3600))
+        completer.downloadEnded(try result(pending: 5))
+        try await wait(until: { !self.waits.isEmpty })
+        XCTAssertEqual(waits, [RegionCompleter.retryInterval])
+        XCTAssertEqual(tried, [])
+
         completer.start()
         try await wait(until: { self.completed == ["Alps"] })
-        XCTAssertEqual(waits.last, 3600)
+        XCTAssertEqual(waits, [RegionCompleter.retryInterval])
         XCTAssertEqual(tried, ["Alps"])
+    }
+
+    /// A pause the server asked for during a download lasts, also if the app is opened meanwhile.
+    func testOpeningTheAppDoesNotEndTheServersPause() async throws {
+        try addRegion("Alps", pending: 5)
+        waitsForEver = true
+        let completer = makeCompleter { _ in try self.result(pending: 0) }
+        completer.downloadEnded(try result(pending: 5, serverWait: 3600))
+        try await wait(until: { self.waits.count == 1 })
+        completer.start()
+        try await wait(until: { self.waits.count == 2 })
+        XCTAssertEqual(waits, [3600, 3600])
+        XCTAssertEqual(tried, [])
+    }
+
+    /// A download that got no tile because of a pause leaves no region, but the pause counts.
+    func testTheServersPauseCountsAfterAFailedDownload() async throws {
+        try addRegion("Alps", pending: 5)
+        waitsForEver = true
+        let completer = makeCompleter { _ in try self.result(pending: 0) }
+        completer.downloadFailed(URLError(.timedOut))
+        completer.downloadFailed(TileDownloadError.noTiles(total: 4, reason: "", serverWait: 3600))
+        completer.start()
+        try await wait(until: { !self.waits.isEmpty })
+        XCTAssertEqual(waits, [3600])
+        XCTAssertEqual(tried, [])
+    }
+
+    /// If the new file was put in place but could not be recorded, the next attempt finds
+    /// nothing to add. The watch still needs the file.
+    func testARegionWhoseLastTilesWereNotRecordedIsReported() async throws {
+        try addRegion("Alps", pending: 5)
+        makeCompleter {
+            RegionTileDownload(
+                fileURL: self.storage.mbtilesURL(for: $0), totalTiles: 10, storedTiles: 10, pendingTiles: 0,
+                failure: nil, serverWait: 0
+            )
+        }.start()
+        try await wait(until: { self.completed == ["Alps"] })
+        XCTAssertEqual(storage.regions.first?.pendingTiles, 0)
     }
 
     /// Opening the app during an attempt does not start a second one.

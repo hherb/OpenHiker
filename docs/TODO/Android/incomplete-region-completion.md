@@ -14,21 +14,33 @@ none. Before this change the holes stayed until the user deleted the region and 
   refused for good (403, 404). It is null for a region of an older version; `tilesToFetch` then estimates the
   number for the region list.
 - `TileDownloadService.completeRegions` goes over every region whose `pendingTiles` is not 0, compares its file
-  with the tiles it should have, and adds the missing ones to the same file. Each batch is kept, also if the
-  attempt ends early. It gives way to a download the user starts, and waits out a pause the server asked for.
+  with the tiles it should have, and adds the missing ones to a copy, which then replaces the file
+  (`RegionRepository.updateTiles`). A write to the file itself could crash the app: MapLibre reads an open
+  offline map with an SQLite of its own, which does not see the locks of Android's. Each batch is kept, also if
+  the attempt is cancelled. It gives way to a download the user starts, stops if the region is deleted, and waits
+  out a pause the server asked for as long as the app's process lives.
 - `RegionCompletionWorker` runs it in the background, only with a network: when the app is opened
   (`MainActivity.onStart`), 15 minutes after an incomplete download, and then at growing intervals (up to 5
-  hours) until nothing is left to get. It survives a restart of the app or the device.
-- The Regions tab says how many tiles are missing and that the app keeps trying.
-- A region whose map source is unknown cannot be completed. It is recorded as having nothing left to get.
+  hours) until nothing is left to get. It survives a restart of the app or the device. Opening the app does not
+  interrupt a running attempt.
+- The Regions tab says how many tiles are missing and whether the app keeps trying or cannot get them.
+- A region whose file does not name its map source (`tile_server`, written since 2026-12-24) is not completed.
+  Older versions let the user choose the source but did not record it, so a guess could mix two map styles for
+  good. The Regions tab then says that the missing tiles cannot be downloaded.
 
 ## Checked on an emulator (Medium Phone, API 36.1), 2026-12-29
 
 With the real OpenTopoMap server: a region with 1 of 18 tiles had all 18 seconds after the network was there. A
 region that claimed 18 tiles but held 12 was repaired too. The note in the Regions tab was read offline.
 
+Again after the review of PR #148: a region with 3 of 47 tiles and an empty one got them all while the app was
+left and opened again three times. A region without a recorded source was left as it was. An attempt that lost
+the network midway kept its finished batches.
+
 ## Left open
 
 - `completeRegions` has no unit test: it needs Android SQLite (#120). The pure parts are tested in
   `CollectTilesTest`, `TileRetryTest`, `RegionRepositoryTest` and `RegionTilesToFetchTest`.
 - Routing data that could not be built is not tried again, and a download the system kills midway is lost (#147).
+- Tiles the server refused are asked for again as long as others are pending, and a temporary 403 counts as final
+  (#149). A damaged file or a full disk is only logged (#150).

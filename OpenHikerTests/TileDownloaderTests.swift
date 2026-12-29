@@ -249,17 +249,19 @@ final class TileDownloaderTests: XCTestCase {
     /// While one tile waits as the server asked, the other tiles of the region wait too.
     func testAPauseHoldsBackTheOtherTiles() async throws {
         for path in zoomOneTiles { StubTileServer.queue([.status(429, retryAfter: "5")], for: path) }
-        let askedBeforeWaitEnded = Recorder<Int>()
+        let askedDuringWait = Recorder<Int>()
         let downloader = makeDownloader(beforeWait: {
+            let askedBefore = StubTileServer.requests.count
             // Long enough for all four tiles to be asked for, 50 ms apart, if nothing held them back
             try await Task.sleep(for: .milliseconds(400))
-            askedBeforeWaitEnded.append(StubTileServer.requests.count)
+            askedDuringWait.append(StubTileServer.requests.count - askedBefore)
         })
 
         let download = try await downloader.downloadRegion(request(1...1)) { _ in }
 
         XCTAssertEqual(download.storedTiles, 4)
-        XCTAssertLessThan(try XCTUnwrap(askedBeforeWaitEnded.values.first), 4)
+        // One request may have been on its way when the pause began
+        XCTAssertLessThanOrEqual(try XCTUnwrap(askedDuringWait.values.first), 1)
     }
 
     /// The user sees why the download does not move, and that it goes on.
@@ -308,6 +310,29 @@ final class TileDownloaderTests: XCTestCase {
 
         XCTAssertEqual(download.storedTiles, 1)
         XCTAssertEqual(StubTileServer.requests.filter { $0.hasPrefix("/2/") }, [])
+    }
+
+    /// A server that asks for fewer requests without naming a time is left alone for a while,
+    /// also after a download that failed because of it.
+    func testAPauseWithoutATimeStillLeavesTheServerAlone() async throws {
+        StubTileServer.queue(Array(repeating: .status(429), count: 4), for: worldTile)
+        let error = await errorThrown { try await makeDownloader().downloadRegion(request(0...0)) { _ in } }
+        guard case TileDownloadError.noTiles(_, _, let serverWait)? = error else {
+            return XCTFail("\(String(describing: error))")
+        }
+        XCTAssertEqual(serverWait, 60)
+    }
+
+    /// Only the tiles the server did not refuse for good are tried again.
+    func testTheNoteTellsHowManyTilesAreTriedAgain() async throws {
+        for path in zoomOneTiles.prefix(2) { StubTileServer.queue([.status(404)], for: path) }
+        StubTileServer.queue(Array(repeating: .status(503), count: 4), for: zoomOneTiles[2])
+        let download = try await makeDownloader().downloadRegion(request(1...1)) { _ in }
+        XCTAssertEqual(
+            download.missingTilesNote,
+            "3 of 4 map tiles could not be downloaded. The map server does not provide them (HTTP 404). "
+                + "OpenHiker keeps trying to get 1 of them while it is open."
+        )
     }
 
     /// A busy server that delivers tiles between its pauses is worth waiting for.
@@ -380,6 +405,7 @@ final class TileDownloaderTests: XCTestCase {
         XCTAssertEqual(download.totalTiles, 5)
         XCTAssertEqual(download.storedTiles, 2)
         XCTAssertEqual(download.pendingTiles, 0)
+        XCTAssertEqual(region(download, 0...1).pendingTiles, 0)
         XCTAssertEqual(
             download.missingTilesNote,
             "3 of 5 map tiles could not be downloaded. The map server does not provide them (HTTP 404). "
@@ -630,10 +656,13 @@ final class TileDownloaderTests: XCTestCase {
         RegionStorage(documentsDirectory: tempDir).createRegion(from: request(zoomLevels), download: download)
     }
 
-    /// Downloads zoom levels 0 and 1 while the server is too busy for the first two tiles of
-    /// zoom level 1.
+    /// The northern tiles of zoom level 1. Only one row of tiles, so that a mix-up of the two
+    /// ways to count rows shows.
+    private var gaps: [String] { [zoomOneTiles[0], zoomOneTiles[2]] }
+
+    /// Downloads zoom levels 0 and 1 while the server is too busy for the ``gaps``.
     private func downloadWithTwoGaps() async throws -> RegionTileDownload {
-        for path in zoomOneTiles.prefix(2) {
+        for path in gaps {
             StubTileServer.queue(Array(repeating: .status(503), count: 4), for: path)
         }
         let download = try await makeDownloader().downloadRegion(request(0...1)) { _ in }
@@ -657,13 +686,56 @@ final class TileDownloaderTests: XCTestCase {
         let first = try await downloadWithTwoGaps()
         let completed = try await makeDownloader().completeRegion(region(first, 0...1), fileURL: first.fileURL)
 
-        XCTAssertEqual(StubTileServer.requests.sorted(), Array(zoomOneTiles.prefix(2)))
+        XCTAssertEqual(StubTileServer.requests.sorted(), gaps)
         XCTAssertEqual(completed.storedTiles, 5)
         XCTAssertEqual(completed.pendingTiles, 0)
         XCTAssertNil(completed.missingTilesNote)
         XCTAssertNotEqual(completed.fileURL, first.fileURL)
         XCTAssertEqual(try tiles(in: completed.fileURL).count, 5)
         XCTAssertEqual(try tiles(in: first.fileURL).count, 3)
+    }
+
+    /// A map that is on screen when the file is replaced shows the old tiles and the new ones.
+    func testACompletedFileReplacesOneThatIsOpen() async throws {
+        let first = try await downloadWithTwoGaps()
+        let storage = RegionStorage(documentsDirectory: tempDir)
+        let listed = region(first, 0...1)
+        try storage.saveRegion(listed)
+        let open = TileStore(path: first.fileURL.path)
+        try open.open()
+        defer { open.close() }
+
+        let completed = try await makeDownloader().completeRegion(listed, fileURL: first.fileURL)
+        XCTAssertEqual(try storage.saveCompletedTiles(completed, for: listed.id)?.pendingTiles, 0)
+
+        XCTAssertEqual(try open.getTile(TileCoordinate(x: 0, y: 0, z: 0)), StubTileServer.tile)
+        XCTAssertEqual(try open.getTile(TileCoordinate(x: 0, y: 0, z: 1)), StubTileServer.tile)
+        XCTAssertEqual(try tiles(in: first.fileURL).count, 5)
+    }
+
+    /// If the app is ended while it writes, SQLite's journal stays behind. Played back into the
+    /// next copy it would damage it, and that copy would replace the region's good file.
+    func testWhatAnEndedAttemptLeftBehindDoesNotDamageTheNextCopy() async throws {
+        let first = try await downloadWithTwoGaps()
+        let copies = tempDir.appendingPathComponent("RegionCompletion", isDirectory: true)
+        try FileManager.default.createDirectory(at: copies, withIntermediateDirectories: true)
+        let leftover = copies.appendingPathComponent(first.fileURL.lastPathComponent)
+        let journal = URL(fileURLWithPath: leftover.path + "-journal")
+        let store = try WritableTileStore(path: leftover.path, metadata: [:])
+        try store.beginTransaction()
+        // More than SQLite keeps in memory, so it writes the journal before the commit
+        for x in 0..<8 {
+            try store.insertTile(TileCoordinate(x: x, y: 0, z: 3), data: Data(repeating: 1, count: 2_000_000))
+        }
+        let journalData = try Data(contentsOf: journal)
+        XCTAssertEqual(journalData.first, 0xD9, "SQLite would not play this journal back")
+        store.close()
+        try journalData.write(to: journal)
+
+        let completed = try await makeDownloader().completeRegion(region(first, 0...1), fileURL: first.fileURL)
+
+        XCTAssertEqual(completed.storedTiles, 5)
+        XCTAssertEqual(try tiles(in: completed.fileURL).count, 5)
     }
 
     /// A tile the server refuses for good is not worth another try, one it is too busy for is.
@@ -736,6 +808,44 @@ final class TileDownloaderTests: XCTestCase {
         XCTAssertEqual(StubTileServer.requests.filter { $0.hasPrefix("/1/") }, [])
         download.cancel()
         _ = await download.result
+    }
+
+    /// Lets the first of the ``gaps`` fail once and runs `event` before it is tried again.
+    /// Expects that the completion then asks for it no more.
+    private func assertACompletionEnds(
+        _ first: RegionTileDownload, on event: @escaping @Sendable () async throws -> Void, line: UInt = #line
+    ) async throws {
+        StubTileServer.queue([.status(503)], for: gaps[0])
+        let completed = try await makeDownloader(beforeWait: event)
+            .completeRegion(region(first, 0...1), fileURL: first.fileURL)
+        XCTAssertEqual(StubTileServer.requests.filter { $0 == gaps[0] }.count, 1, line: line)
+        XCTAssertGreaterThanOrEqual(completed.pendingTiles, 1, line: line)
+    }
+
+    /// A completion that runs already gives way too.
+    func testARunningCompletionGivesWayToADownload() async throws {
+        let first = try await downloadWithTwoGaps()
+        StubTileServer.queue([.silence], for: "/2/0/0.png")
+        let downloader = makeDownloader()
+        let other = request(2...2)
+        let downloads = Recorder<Task<RegionTileDownload, Error>>()
+        try await assertACompletionEnds(first, on: {
+            downloads.append(Task { try await downloader.downloadRegion(other) { _ in } })
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !StubTileServer.requests.contains("/2/0/0.png"), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        })
+        for download in downloads.values {
+            download.cancel()
+            _ = await download.result
+        }
+    }
+
+    /// Nobody needs the tiles of a region the user deleted.
+    func testACompletionEndsWhenItsRegionIsDeleted() async throws {
+        let first = try await downloadWithTwoGaps()
+        try await assertACompletionEnds(first, on: { try FileManager.default.removeItem(at: first.fileURL) })
     }
 
     /// A cancelled completion leaves the region's file as it was and no copy behind.

@@ -705,6 +705,7 @@ struct RegionSelectorView: View {
                     isDownloading = false
                     downloadProgress = nil
                     downloadError = error
+                    RegionCompleter.shared.downloadFailed(error)
                     print("Download failed: \(error.localizedDescription)")
                 }
             }

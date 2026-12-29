@@ -299,6 +299,20 @@ internal fun tileFailure(status: Int?, retryAfterMs: Long?): TileFailure = when 
 }
 
 /**
+ * Tells the user why tiles are missing after a download, and what happens next: the app
+ * fetches the pending ones by itself later; if there are none, the user has to act.
+ *
+ * @param failure Why tiles are missing.
+ * @param failed How many are missing.
+ * @param pending How many of them are worth another try.
+ */
+internal fun missingTilesReason(failure: TileFailure, failed: Int, pending: Int): String {
+    if (pending == 0) return failure.text
+    val them = if (pending == failed) "them" else "$pending of them"
+    return "${failure.cause} OpenHiker keeps trying to get $them in the background."
+}
+
+/**
  * Decides whether a tile request that failed is tried again, and after how long.
  *
  * Only a request that may turn out differently is tried again (see [mayChange]).
@@ -348,8 +362,8 @@ internal fun retryAfterMs(headers: Headers, nowMs: Long): Long? {
  * A wait the server asks for ([asksForPause]) holds back the other tiles too. Such an
  * answer ends the whole download if the wait is longer than [MAX_RETRY_WAIT_MS], or if it
  * was this tile's last attempt and the server delivered no other tile since its first:
- * the pause then keeps coming back. The gate stays paused, so the caller can tell how long
- * the server wants to be left alone.
+ * the pause then keeps coming back. The gate stays paused as long as the server asked for,
+ * but at least [MAX_RETRY_WAIT_MS], so the caller can tell whether to leave the server alone.
  *
  * If the request fails for any reason but the tile HTTP client still has an expired
  * copy of the tile, the client answers with that copy and it is returned: an old tile
@@ -398,7 +412,7 @@ internal suspend fun fetchTileWithRetry(
             pauseMs > MAX_RETRY_WAIT_MS ||
                 (waitMs == null && gate.tilesDelivered == deliveredBefore)
             )
-        if (asksForPause) gate.pause(pauseMs)
+        if (asksForPause) gate.pause(if (endsDownload) maxOf(pauseMs, MAX_RETRY_WAIT_MS) else pauseMs)
         if (waitMs == null) {
             Log.w(TAG, "Tile $url given up after ${attempt + 1} attempt(s): $failure")
             return TileFetch.Missing(tileFailure(status, serverWaitMs), endsDownload)
@@ -477,7 +491,7 @@ class TileDownloadService @Inject constructor(
     /** Lets only one [completeRegions] run at a time. */
     private val completion = Mutex()
 
-    /** The gate of the last download or completion. It knows how long the server wants a pause. */
+    /** The gate of the last download or completion. It knows whether the server's pause still lasts. */
     @Volatile
     private var lastGate: TileServerGate? = null
 
@@ -602,8 +616,7 @@ class TileDownloadService @Inject constructor(
                         downloadedTiles = downloadedCount,
                         currentZoom = maxZoom,
                         status = DownloadStatus.COMPLETED,
-                        missingTilesReason =
-                            if (failure?.mayChange == true) "${failure.cause} $KEEPS_TRYING" else failure?.text
+                        missingTilesReason = failure?.let { missingTilesReason(it, failedCount, pendingCount) }
                     )
                 }
             )
@@ -680,15 +693,17 @@ class TileDownloadService @Inject constructor(
     /**
      * Fetches the tiles that are missing from the downloaded regions.
      *
-     * Each region keeps its file and its id, and every batch of tiles that arrives is kept
-     * even if the attempt ends early. Gives way to a download the user started, and asks the
-     * server for nothing while a pause it asked for lasts.
+     * Every batch of tiles that arrives is kept, even if the attempt ends early. Gives way to
+     * a download the user started, and asks the server for nothing while a pause lasts that it
+     * asked for since the app's process started.
      *
      * @return True if no region is left with tiles worth another try.
+     * @throws IOException If the region list cannot be read.
      */
     suspend fun completeRegions(): Boolean = completion.withLock {
         withContext(Dispatchers.IO) {
             regionRepository.loadAll()
+            regionRepository.loadError.value?.let { throw IOException(it) }
             regionRepository.regions.value
                 // Without a number the region is from an older version, which may have counted
                 // tiles it did not get, so its file is checked once
@@ -705,6 +720,10 @@ class TileDownloadService @Inject constructor(
     /**
      * Fetches the missing tiles of one region and records the new counts.
      *
+     * They are added to a copy, which then replaces the region's file. The map may have that
+     * file open, and MapLibre reads it with an SQLite of its own: a write to the file by
+     * Android's SQLite could make such a read fail and end the app.
+     *
      * @return True if no tile is left that is worth another try. Also true if the region's
      *   file is gone or its tile server is unknown, because trying again cannot help then.
      */
@@ -717,7 +736,8 @@ class TileDownloadService @Inject constructor(
         return try {
             val (serverId, storedTiles) = TileStore(path).use { store ->
                 store.open()
-                store.metadata?.tileServerId to store.storedTiles()
+                // Not a guessed server: its tiles would stay in a map of another style for good
+                store.metadata?.recordedTileServerId to store.storedTiles()
             }
             val tileServer = TileServer.ALL.firstOrNull { it.id == serverId }
             if (tileServer == null) {
@@ -726,17 +746,36 @@ class TileDownloadService @Inject constructor(
                 regionRepository.updateTiles(region.id, storedTiles.size, pendingTiles = 0)
                 return true
             }
-            val result = WritableTileStore(path).use { store ->
-                store.openExisting()
-                collectRegionTiles(
-                    tiles = region.allTiles() - storedTiles,
-                    tileServer = tileServer,
-                    gate = TileServerGate(RATE_LIMIT_DELAY_MS),
-                    store = store,
-                    mayAsk = { !_isDownloading.value }
-                )
+            val missingTiles = region.allTiles() - storedTiles
+            if (missingTiles.isEmpty()) {
+                regionRepository.updateTiles(region.id, storedTiles.size, pendingTiles = 0)
+                return true
             }
-            regionRepository.updateTiles(region.id, storedTiles.size + result.stored, result.pending)
+
+            // Left behind if the app was killed during an earlier attempt. SQLite would play the
+            // journal of that copy back into the new one.
+            completionDirectory.deleteRecursively()
+            val copy = File(path).copyTo(File(completionDirectory, File(path).name))
+            val result = try {
+                WritableTileStore(copy.path).use { store ->
+                    store.openExisting()
+                    collectRegionTiles(
+                        tiles = missingTiles,
+                        tileServer = tileServer,
+                        gate = TileServerGate(RATE_LIMIT_DELAY_MS),
+                        store = store,
+                        mayAsk = {
+                            !_isDownloading.value && regionRepository.regions.value.any { it.id == region.id }
+                        }
+                    )
+                }
+            } catch (e: CancellationException) {
+                keepTilesOfCancelledAttempt(region.id, copy, storedTiles.size, missingTiles.size)
+                throw e
+            }
+            regionRepository.updateTiles(
+                region.id, storedTiles.size + result.stored, result.pending, copy.takeIf { result.stored > 0 }
+            )
             Log.i(TAG, "Region ${region.id}: ${result.stored} missing tiles added, ${result.pending} to go")
             result.pending == 0
         } catch (e: CancellationException) {
@@ -744,8 +783,41 @@ class TileDownloadService @Inject constructor(
         } catch (e: Exception) {
             Log.w(TAG, "Region ${region.id} could not be completed, trying again later", e)
             false
+        } finally {
+            completionDirectory.deleteRecursively()
         }
     }
+
+    /**
+     * Puts the tiles that an attempt got before it was cancelled into the region. A failure
+     * is logged; the next attempt then has to get them again.
+     *
+     * @param regionId The region.
+     * @param copy The copy of the region's file that the attempt added tiles to.
+     * @param storedBefore How many tiles the region had before the attempt.
+     * @param missingBefore How many it lacked.
+     */
+    private suspend fun keepTilesOfCancelledAttempt(
+        regionId: String,
+        copy: File,
+        storedBefore: Int,
+        missingBefore: Int
+    ) = withContext(NonCancellable) {
+        try {
+            val stored = TileStore(copy.path).use { store ->
+                store.open()
+                store.storedTiles().size
+            }
+            if (stored > storedBefore) {
+                regionRepository.updateTiles(regionId, stored, storedBefore + missingBefore - stored, copy)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Region $regionId: the tiles of a cancelled attempt are lost", e)
+        }
+    }
+
+    /** The folder for the copy of the region that is being completed. */
+    private val completionDirectory: File get() = File(context.cacheDir, COMPLETION_DIR)
 
     /**
      * Returns a tile without using the network, if the device already has it.
@@ -838,8 +910,8 @@ class TileDownloadService @Inject constructor(
     }
 
     companion object {
-        /** Follows the cause when tiles are missing that the app fetches by itself later. */
-        private const val KEEPS_TRYING = "OpenHiker keeps trying to get them in the background."
+        /** Name of the cache folder that [completionDirectory]. */
+        private const val COMPLETION_DIR = "region_completion"
 
         /** Ends a completion that gives way to a download the user started. Only logged. */
         private val INTERRUPTED = TileFailure("Another download started.", "", mayChange = true)

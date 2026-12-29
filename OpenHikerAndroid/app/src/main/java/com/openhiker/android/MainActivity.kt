@@ -58,6 +58,6 @@ class MainActivity : ComponentActivity() {
     /** Tries at once to complete regions with missing tiles when the user opens the app. */
     override fun onStart() {
         super.onStart()
-        RegionCompletionWorker.schedule(this)
+        RegionCompletionWorker.runNow(this)
     }
 }

@@ -60,9 +60,16 @@ struct Region: Identifiable, Codable, Sendable, Hashable {
         pendingTiles ?? max(0, boundingBox.estimateTileCount(zoomLevels: zoomLevels) - tileCount)
     }
 
-    /// Tells the user that tiles are missing, or `nil` if the app has none left to get.
+    /// Tells the user that tiles are missing and whether the app tries to get them, or `nil`
+    /// if the region has them all.
     var missingTilesNote: String? {
-        guard tilesToFetch > 0 else { return nil }
+        guard tilesToFetch > 0 else {
+            let refused = boundingBox.estimateTileCount(zoomLevels: zoomLevels) - tileCount
+            guard refused > 0 else { return nil }
+            return refused == 1
+                ? "1 map tile is missing and cannot be downloaded."
+                : "\(refused) map tiles are missing and cannot be downloaded."
+        }
         let count = tilesToFetch == 1 ? "1 map tile is missing." : "\(tilesToFetch) map tiles are missing."
         return "\(count) OpenHiker keeps trying to get \(tilesToFetch == 1 ? "it" : "them") while it is open."
     }
@@ -284,7 +291,7 @@ struct RegionMetadata: Identifiable, Codable, Sendable {
     let minZoom: Int
     /// Maximum zoom level available in this region's tiles
     let maxZoom: Int
-    /// Total number of tiles in the region
+    /// Number of tiles in the region's file, across all zoom levels
     let tileCount: Int
 
     /// Whether an offline routing graph database is available for this region.
@@ -320,7 +327,7 @@ struct RegionMetadata: Identifiable, Codable, Sendable {
     ///   - boundingBox: Geographic bounding box.
     ///   - minZoom: Minimum available zoom level.
     ///   - maxZoom: Maximum available zoom level.
-    ///   - tileCount: Total number of tiles.
+    ///   - tileCount: Number of tiles in the region's file.
     ///   - hasRoutingData: Whether a routing database is available.
     init(
         id: UUID,

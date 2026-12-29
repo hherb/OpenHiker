@@ -335,6 +335,14 @@ class TileRetryTest {
     }
 
     @Test
+    fun `a pause without a time still leaves the server alone`() = runTest {
+        val gate = gate()
+        val busy = status(429)
+        assertTrue((ask(busy, busy, busy, busy, gate = gate) as TileFetch.Missing).endsDownload)
+        assertTrue(gate.isPaused)
+    }
+
+    @Test
     fun `a pause that keeps coming back ends the download`() = runTest {
         val busy = status(429).setHeader("Retry-After", "60")
         val result = ask(busy, busy, busy, busy) as TileFetch.Missing
@@ -384,6 +392,21 @@ class TileRetryTest {
             "The map server does not provide them (HTTP 404). Choose a lower maximum zoom or " +
                 "another map source.",
             tileFailure(404, 1_000).text
+        )
+    }
+
+    @Test
+    fun `the user is told which missing tiles the app keeps trying to get`() {
+        val refused = tileFailure(404, null)
+        assertEquals(refused.text, missingTilesReason(refused, failed = 3, pending = 0))
+        assertEquals(
+            "${refused.cause} OpenHiker keeps trying to get 1 of them in the background.",
+            missingTilesReason(refused, failed = 3, pending = 1)
+        )
+        val busy = tileFailure(503, null)
+        assertEquals(
+            "${busy.cause} OpenHiker keeps trying to get them in the background.",
+            missingTilesReason(busy, failed = 3, pending = 3)
         )
     }
 

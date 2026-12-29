@@ -391,11 +391,18 @@ final class RegionStorageTests: XCTestCase {
         XCTAssertEqual(read.tilesToFetch, expected - 10)
     }
 
-    /// The region lists say how many tiles are missing, and nothing once none is left to get.
+    /// The region lists say how many tiles are missing and whether the app tries to get them.
+    /// They say nothing about a region that has them all.
     func testTheMissingTilesNote() {
         var listed = region("Listed")
+        let total = listed.boundingBox.estimateTileCount(zoomLevels: listed.zoomLevels)
         listed.pendingTiles = 0
+        listed.tileCount = total
         XCTAssertNil(listed.missingTilesNote)
+        listed.tileCount = total - 1
+        XCTAssertEqual(listed.missingTilesNote, "1 map tile is missing and cannot be downloaded.")
+        listed.tileCount = total - 2
+        XCTAssertEqual(listed.missingTilesNote, "2 map tiles are missing and cannot be downloaded.")
         listed.pendingTiles = 1
         XCTAssertEqual(
             listed.missingTilesNote, "1 map tile is missing. OpenHiker keeps trying to get it while it is open."
