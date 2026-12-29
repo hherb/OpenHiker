@@ -54,15 +54,17 @@ final class RegionCompleterTests: XCTestCase {
         try? FileManager.default.removeItem(at: tempDir)
     }
 
-    /// Lists a region with a map file. A larger `age` puts it further down the list.
+    /// Lists a region with a map file. A larger `age` puts it further down the list. Without
+    /// `pending` it is a region of an older version, which counted every tile as downloaded.
     @discardableResult
     private func addRegion(_ name: String, pending: Int?, age: TimeInterval = 0) throws -> Region {
+        let area = BoundingBox(north: 47.1, south: 47, east: 11.1, west: 11)
         let region = Region(
             name: name,
-            boundingBox: BoundingBox(north: 47.1, south: 47, east: 11.1, west: 11),
+            boundingBox: area,
             zoomLevels: 12...13,
             createdAt: Date(timeIntervalSince1970: 1_000_000 - age),
-            tileCount: 10,
+            tileCount: pending == nil ? area.estimateTileCount(zoomLevels: 12...13) : 10,
             fileSizeBytes: 5,
             pendingTiles: pending
         )
