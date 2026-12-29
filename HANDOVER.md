@@ -293,7 +293,7 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
 - **Waypoint categories** are stored as the shared raw value (`waterSource`) on all platforms. Android's
   Room DB v2 migrates v1 rows that held the enum name. Read stored strings with
   `WaypointCategory.fromStored`, which accepts both forms (#61).
-- **Last PRs:** this one (incomplete regions, Apple #141), #146 (Apple and Android #137), #144 (Apple and
+- **Last PRs:** #148 (incomplete regions, Apple #141), #146 (Apple and Android #137), #144 (Apple and
   Android #142), #143 (Apple #140), #138 (Apple #135), #136 (Android #122), #134 (Android #129), #131 (Apple
   #125), #127 (Android #123), #119 (Android shared tile lookup), #118 (Android parallel tile download), #116
   (#115), #114 (#112, #113), #111 (#110, #105 part 3), #109 (#107), #108 (Android #102), #106 (#104, #105
