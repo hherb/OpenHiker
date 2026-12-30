@@ -52,8 +52,10 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
   tiles are missing and what to do (`tileFailure`, `missingTilesNote`): the reason that ended the
   requests, else the most frequent one. A server that fails 36 tiles in a row with none delivered in between is
   not asked for the rest either (#145; `MAX_GIVEN_UP_IN_A_ROW` in `collectTiles`, Apple `maxGivenUpInARow`);
-  refused tiles (403, 404) do not count. A completion asks for its tiles in random order, so a block of tiles
-  the server always fails for cannot keep the others from being asked for (on Apple only within a zoom level).
+  refused tiles (403, 404) do not count. Apple judges whole batches of 150: it asks for all tiles of a batch at
+  once, so those that are given up come last, and a batch of which a tile was delivered resets the count. A
+  completion asks for its tiles in random order, all zoom levels mixed, so a block of tiles the server always
+  fails for cannot keep the others from being asked for.
   Not covered: on Android an expired cached copy hides the server's wait (#151). A 2xx answer is a tile only if
   the server calls it an image (`Content-Type: image/…`) or it starts with the PNG signature (#142;
   `isTileImage` in `NetworkModule.kt`, same rule as Apple's `TileDownloader.isTileImage`). Any other one, such
@@ -313,7 +315,7 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
 
 | Gate | Command (see `.claude/skills/nextsession/SKILL.md`) | Result |
 |---|---|---|
-| iOS tests (`OpenHikerTests`) | `xcodebuild test … -scheme OpenHiker` on `iPhone 17,OS=27.0` | **249/249 pass** (2026-12-30) |
+| iOS tests (`OpenHikerTests`) | `xcodebuild test … -scheme OpenHiker` on `iPhone 17,OS=27.0` | **250/250 pass** (2026-12-30) |
 | watchOS build | `… -scheme 'OpenHiker Watch App'` on `Apple Watch Ultra 3 (49mm),OS=26.5` | builds (2026-12-29) |
 | macOS build | `… -scheme 'OpenHiker macOS' -destination 'platform=macOS'` | builds |
 | Android tests | `cd OpenHikerAndroid && ./gradlew test --continue` | all pass (`:core` 360/360, `:app` 375/375 per variant; 2026-12-30) |
@@ -393,9 +395,11 @@ and WeatherKit framework build files kept Xcode-generated IDs (`6F81…`), not t
 - #149: Android and Apple region completion: refused tiles are asked for again as long as others are pending,
   and a temporary 403 counts as final. Needs a decision: a table of refused tiles in the region's MBTiles file
   changes the file that is also sent to the watch and to other devices.
-- #150: Android and Apple region completion: a damaged or missing region file or a full disk is only logged, and
-  the region list keeps promising to try. No open decision; a good next slice.
+- #150: Android and Apple region completion: a damaged region file or a full disk is only logged, a region whose
+  file is missing is skipped, and the region list keeps promising to try. No open decision; a good next slice.
 - #151: Android region download: an expired cached copy hides the server's 429 or 5xx and counts as delivered.
+- #153: Android and Apple region completion: returning to the app asks a failing server again at once, for each
+  incomplete region.
 - #23: Android service and ViewModel test coverage. Pattern for a ViewModel whose collaborators need a
   Context: an `internal` constructor that takes their flows and functions, and an `@Inject` constructor
   that passes them in (`SyncStatusViewModel`, tested in `SyncStatusViewModelTest`). Register test

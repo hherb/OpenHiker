@@ -180,7 +180,11 @@ internal suspend fun collectTiles(
                     failures.merge(result.failure, 1, Int::plus)
                     // A refused tile costs one request and says nothing about the others
                     if (result.failure.mayChange) givenUpInARow++
-                    if (result.endsDownload || givenUpInARow >= MAX_GIVEN_UP_IN_A_ROW) {
+                    if (result.endsDownload) {
+                        finalFailure = result.failure
+                    } else if (givenUpInARow >= MAX_GIVEN_UP_IN_A_ROW) {
+                        val cause = result.failure.cause
+                        Log.w(TAG, "$givenUpInARow tiles in a row given up, not asking for the rest: $cause")
                         finalFailure = result.failure
                     }
                 }
@@ -236,9 +240,9 @@ private const val MAX_RETRY_WAIT_MS = 60_000L
 
 /**
  * How many tiles in a row may be given up, with none delivered in between, before the
- * server is not asked for any more (#145). Twice the number of requests in flight, so the
- * server failed for all of them two times over, which takes about half a minute if it
- * answers at once. Same number as Apple's `TileDownloader.maxGivenUpInARow`.
+ * server is not asked for any more (#145). Twice the number of tiles fetched at once (18),
+ * so the server failed for all of them two times over, which takes about half a minute if
+ * it answers at once. Same number as Apple's `TileDownloader.maxGivenUpInARow`.
  */
 private const val MAX_GIVEN_UP_IN_A_ROW = 36
 
@@ -796,7 +800,8 @@ class TileDownloadService @Inject constructor(
             regionRepository.updateTiles(
                 region.id, storedTiles.size + result.stored, result.pending, copy.takeIf { result.stored > 0 }
             )
-            Log.i(TAG, "Region ${region.id}: ${result.stored} missing tiles added, ${result.pending} to go")
+            Log.i(TAG, "Region ${region.id}: ${result.stored} missing tiles added, ${result.pending} to go. " +
+                result.failure?.cause.orEmpty())
             result.pending == 0
         } catch (e: CancellationException) {
             throw e

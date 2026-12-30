@@ -22,8 +22,11 @@ cache, and browsing never fills it.
 ## Done
 
 - Retries, the count of missing tiles and the message to the user (#135), in `TileDownloader.swift`, which
-  iOS and macOS share. The policy is Android's (#122). Unlike Android, a download stops asking
-  when no request of a batch of up to 150 tiles gets an answer, and either two tiles got none or one waited in
-  vain for a connection. It fails with the network error only if it has no tile at all.
+  iOS and macOS share. The policy is Android's (#122). A download also stops asking when no
+  request of a batch of up to 150 tiles gets an answer, and either two tiles got none or one waited in vain for
+  a connection. Android has no such rule; it counts unanswered tiles among the 36 below. The download fails
+  with the network error only if it has no tile at all.
+- A server that answers but fails for 36 tiles, in batches of which it delivers none, is not asked for the
+  rest (#145). Android counts tile by tile.
 - The pause that all tiles share when the server asks for one, and the reason for missing tiles (#137), as on
   Android.

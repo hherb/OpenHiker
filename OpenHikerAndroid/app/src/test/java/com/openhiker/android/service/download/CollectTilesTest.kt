@@ -131,7 +131,7 @@ class CollectTilesTest {
             TileFetch.Missing(busy)
         }
         assertEquals(TileCollection(stored = 3, failed = 148, pending = 148, failure = busy), result)
-        assertTrue("${fetched.size} tiles asked for", fetched.size in 36..40)
+        assertEquals(36, fetched.size)
     }
 
     @Test
@@ -159,7 +159,8 @@ class CollectTilesTest {
             fetched += tile
             TileFetch.Missing(if (tile.x % 2 == 0) refused else busy)
         }
-        assertTrue("${fetched.size} tiles asked for", fetched.size <= 2 * 36 + 4)
+        // Every other tile from x = 3 on, up to the 36th busy one
+        assertEquals(71, fetched.size)
     }
 
     @Test
