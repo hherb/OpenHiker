@@ -19,7 +19,9 @@
 package com.openhiker.android.ui.regions
 
 import android.graphics.PointF
+import android.util.Log
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -30,14 +32,21 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetScaffold
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,6 +58,7 @@ import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
 import androidx.compose.material3.rememberBottomSheetScaffoldState
 import androidx.compose.material3.rememberStandardBottomSheetState
 import androidx.compose.runtime.Composable
@@ -59,6 +69,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,27 +77,39 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.LifecycleEventObserver
+import com.openhiker.android.service.location.Place
+import com.openhiker.android.service.location.findPlaces
 import com.openhiker.android.ui.components.TileSourceSelector
+import com.openhiker.android.ui.map.CameraState
+import com.openhiker.android.ui.map.MapViewModel
 import com.openhiker.android.util.networkReturns
 import com.openhiker.android.util.onlineStates
 import com.openhiker.core.geo.BoundingBox
 import com.openhiker.core.model.DownloadStatus
 import com.openhiker.core.model.TileServer
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import org.maplibre.android.MapLibre
+import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import androidx.compose.ui.viewinterop.AndroidView
+import java.io.IOException
 
 /** Minimum selection size in dp before snapping to default region. */
 private const val MIN_SELECTION_SIZE_DP = 50f
@@ -94,18 +117,25 @@ private const val MIN_SELECTION_SIZE_DP = 50f
 /** Fraction of visible map region used for default snap selection. */
 private const val DEFAULT_SELECTION_FRACTION = 0.6
 
+/** Greatest height of the list of places found, in dp. A longer list scrolls. */
+private const val MAX_PLACE_LIST_HEIGHT_DP = 240
+
+private const val TAG = "RegionSelector"
+
 /**
  * Region selection screen with interactive map and drag-to-select.
  *
  * Displays a full-screen MapLibre map where the user can:
- * 1. Browse the map and pick a tile source
- * 2. Drag to draw a selection rectangle defining the download area
+ * 1. Browse the map, which opens where the main map was last, or search for a place, and
+ *    pick a tile source
+ * 2. Tap "Select Area" and drag to draw a rectangle defining the download area
  * 3. Configure zoom range and region name
  * 4. View tile count estimate and start download
  * 5. Monitor download progress with cancel option
  *
  * The selection rectangle is drawn as a blue stroke with semi-transparent
- * blue fill. Areas outside the selection get a dark overlay.
+ * blue fill, and stays on its place when the map is moved. While the user draws, areas
+ * outside the selection get a dark overlay and the map does not move.
  * Small selections (< 50dp) snap to 60% of the visible map region.
  *
  * @param onNavigateBack Callback to navigate back when done.
@@ -125,12 +155,16 @@ fun RegionSelectorScreen(
     val downloadProgress by viewModel.downloadProgress.collectAsState()
     val isDownloading by viewModel.isDownloading.collectAsState()
 
+    // Whether the next drag draws a selection. Otherwise all gestures go to the map.
+    var isSelecting by remember { mutableStateOf(false) }
+
     // Drag state for selection rectangle
     var dragStart by remember { mutableStateOf<Offset?>(null) }
     var dragEnd by remember { mutableStateOf<Offset?>(null) }
-    var selectionRect by remember { mutableStateOf<Rect?>(null) }
 
     var mapLibreMap by remember { mutableStateOf<MapLibreMap?>(null) }
+    // Counts the camera moves, so that the selection is drawn again after each
+    var cameraMoves by remember { mutableIntStateOf(0) }
 
     // Initialize MapLibre
     LaunchedEffect(Unit) {
@@ -168,7 +202,19 @@ fun RegionSelectorScreen(
     // Set the map style, again each time the network comes back
     LaunchedEffect(tileReloads) {
         val styleJson = TileServer.OPEN_TOPO_MAP.mapStyleJson(tileReloads)
+        val camera = MapViewModel.savedCamera(context)
         mapView.getMapAsync { map ->
+            if (mapLibreMap == null) {
+                map.cameraPosition = CameraPosition.Builder()
+                    .target(LatLng(camera.latitude, camera.longitude))
+                    .zoom(camera.zoom)
+                    .build()
+                // An area is a box between two latitudes and two longitudes, so a rectangle on
+                // the screen matches it only while north is up
+                map.uiSettings.isRotateGesturesEnabled = false
+                map.uiSettings.isTiltGesturesEnabled = false
+                map.addOnCameraMoveListener { cameraMoves++ }
+            }
             mapLibreMap = map
             map.setStyle(Style.Builder().fromJson(styleJson))
         }
@@ -214,6 +260,7 @@ fun RegionSelectorScreen(
                 uiState = uiState,
                 downloadProgress = downloadProgress,
                 isDownloading = isDownloading,
+                isSelecting = isSelecting,
                 onZoomRangeChanged = { min, max -> viewModel.updateZoomRange(min, max) },
                 onNameChanged = { viewModel.updateRegionName(it) },
                 onTileServerSelected = { viewModel.updateTileServer(it) },
@@ -234,64 +281,56 @@ fun RegionSelectorScreen(
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Drag-to-select overlay
-            Canvas(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(isDownloading) {
-                        if (isDownloading) return@pointerInput
+            // Drag-to-select overlay. It has a gesture handler only while the user draws: even
+            // an idle one would keep every gesture from the map below.
+            val drawGesture = Modifier.pointerInput(Unit) {
+                awaitEachGesture {
+                    // Wait for first finger down
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startOffset = down.position
+                    dragStart = startOffset
+                    dragEnd = null
+                    down.consume()
 
-                        awaitEachGesture {
-                            // Wait for first finger down
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            val startOffset = down.position
-                            dragStart = startOffset
-                            dragEnd = null
-                            selectionRect = null
-                            down.consume()
+                    // Track drag moves until all pointers are lifted
+                    var lastPosition = startOffset
+                    do {
+                        val event = awaitPointerEvent()
+                        val current = event.changes.firstOrNull() ?: break
+                        lastPosition = current.position
+                        dragEnd = lastPosition
+                        current.consume()
+                    } while (event.changes.any { it.pressed })
 
-                            // Track drag moves until all pointers are lifted
-                            var lastPosition = startOffset
-                            do {
-                                val event = awaitPointerEvent()
-                                val current = event.changes.firstOrNull() ?: break
-                                lastPosition = current.position
-                                dragEnd = lastPosition
-                                current.consume()
-                            } while (event.changes.any { it.pressed })
+                    // Finger up: finalize selection
+                    val start = dragStart
+                    if (start != null) {
+                        val minSelectionPx = with(density) {
+                            MIN_SELECTION_SIZE_DP.dp.toPx()
+                        }
+                        val width = kotlin.math.abs(lastPosition.x - start.x)
+                        val height = kotlin.math.abs(lastPosition.y - start.y)
 
-                            // Finger up: finalize selection
-                            val start = dragStart
-                            if (start != null) {
-                                val minSelectionPx = with(density) {
-                                    MIN_SELECTION_SIZE_DP.dp.toPx()
-                                }
-                                val width = kotlin.math.abs(lastPosition.x - start.x)
-                                val height = kotlin.math.abs(lastPosition.y - start.y)
-
-                                val map = mapLibreMap
-                                if (map != null) {
-                                    if (width < minSelectionPx || height < minSelectionPx) {
-                                        // Snap to default: 60% of visible region
-                                        snapToDefaultSelection(map, viewModel)
-                                    } else {
-                                        // Convert screen rect to geographic bounds
-                                        convertSelectionToBounds(
-                                            map, start, lastPosition, viewModel
-                                        )
-                                    }
-                                    selectionRect = Rect(
-                                        left = minOf(start.x, lastPosition.x),
-                                        top = minOf(start.y, lastPosition.y),
-                                        right = maxOf(start.x, lastPosition.x),
-                                        bottom = maxOf(start.y, lastPosition.y)
-                                    )
-                                }
+                        val map = mapLibreMap
+                        if (map != null) {
+                            if (width < minSelectionPx || height < minSelectionPx) {
+                                // Snap to default: 60% of visible region
+                                snapToDefaultSelection(map, viewModel)
+                            } else {
+                                // Convert screen rect to geographic bounds
+                                convertSelectionToBounds(
+                                    map, start, lastPosition, viewModel
+                                )
                             }
-                            dragStart = null
-                            dragEnd = null
                         }
                     }
+                    dragStart = null
+                    dragEnd = null
+                    isSelecting = false
+                }
+            }
+            Canvas(
+                modifier = Modifier.fillMaxSize().then(if (isSelecting) drawGesture else Modifier)
             ) {
                 // Draw active drag rectangle
                 val start = dragStart
@@ -326,40 +365,127 @@ fun RegionSelectorScreen(
                         size = Size(size.width - rect.right, rect.height)
                     )
 
-                    // Selection rectangle fill (10% opacity blue)
-                    drawRect(
-                        color = Color(0x1A2196F3),
-                        topLeft = Offset(rect.left, rect.top),
-                        size = Size(rect.width, rect.height)
-                    )
+                    drawSelection(rect)
+                } else {
+                    if (isSelecting) drawRect(color = Color.Black.copy(alpha = 0.3f))
 
-                    // Selection rectangle stroke (blue, 3dp)
-                    drawRect(
-                        color = Color(0xFF2196F3),
-                        topLeft = Offset(rect.left, rect.top),
-                        size = Size(rect.width, rect.height),
-                        style = Stroke(width = with(density) { 3.dp.toPx() })
-                    )
+                    // The confirmed selection, wherever the camera shows it now
+                    val map = mapLibreMap
+                    val bounds = uiState.selectedBounds
+                    if (cameraMoves >= 0 && map != null && bounds != null) {
+                        val topLeft = map.projection.toScreenLocation(LatLng(bounds.north, bounds.west))
+                        val bottomRight = map.projection.toScreenLocation(LatLng(bounds.south, bounds.east))
+                        drawSelection(Rect(topLeft.x, topLeft.y, bottomRight.x, bottomRight.y))
+                    }
                 }
+            }
 
-                // Draw confirmed selection rectangle
-                val confirmed = selectionRect
-                if (confirmed != null && start == null) {
-                    drawRect(
-                        color = Color(0x1A2196F3),
-                        topLeft = Offset(confirmed.left, confirmed.top),
-                        size = Size(confirmed.width, confirmed.height)
-                    )
-                    drawRect(
-                        color = Color(0xFF2196F3),
-                        topLeft = Offset(confirmed.left, confirmed.top),
-                        size = Size(confirmed.width, confirmed.height),
-                        style = Stroke(width = with(density) { 3.dp.toPx() })
-                    )
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (!isSelecting) {
+                    PlaceSearchField(onPlaceSelected = { place ->
+                        mapLibreMap?.animateCamera(
+                            CameraUpdateFactory.newLatLngZoom(
+                                LatLng(place.latitude, place.longitude), CameraState.DEFAULT_ZOOM
+                            )
+                        )
+                    })
+                }
+                Button(onClick = { isSelecting = !isSelecting }, enabled = !isDownloading) {
+                    Text(if (isSelecting) "Cancel" else "Select Area")
                 }
             }
         }
     }
+}
+
+/**
+ * Search field for places, with the places found below it.
+ *
+ * @param onPlaceSelected Called with the place the user tapped. The list then closes.
+ */
+@Composable
+private fun PlaceSearchField(onPlaceSelected: (Place) -> Unit) {
+    val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("") }
+    var places by remember { mutableStateOf(emptyList<Place>()) }
+    // Why no place is listed after a search, or that the search is running
+    var message by remember { mutableStateOf<String?>(null) }
+    var search by remember { mutableStateOf<Job?>(null) }
+
+    fun startSearch() {
+        if (query.isBlank()) return
+        focusManager.clearFocus()
+        search?.cancel()
+        places = emptyList()
+        message = "Searching\u2026"
+        search = scope.launch {
+            message = try {
+                places = findPlaces(context, query.trim())
+                if (places.isEmpty()) "No place found for \"${query.trim()}\"" else null
+            } catch (e: IOException) {
+                Log.w(TAG, "The place search failed", e)
+                "The search failed. Check the network connection and try again. (${e.message})"
+            }
+        }
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        TextField(
+            value = query,
+            onValueChange = {
+                query = it
+                search?.cancel()
+                places = emptyList()
+                message = null
+            },
+            placeholder = { Text("Search for a place") },
+            trailingIcon = {
+                IconButton(onClick = ::startSearch) {
+                    Icon(Icons.Default.Search, contentDescription = "Search")
+                }
+            },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { startSearch() }),
+            modifier = Modifier.fillMaxWidth()
+        )
+        message?.let { Text(text = it, modifier = Modifier.padding(16.dp)) }
+        LazyColumn(modifier = Modifier.heightIn(max = MAX_PLACE_LIST_HEIGHT_DP.dp)) {
+            items(places) { place ->
+                Text(
+                    text = place.name,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            places = emptyList()
+                            onPlaceSelected(place)
+                        }
+                        .padding(16.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Draws a selected area: a blue frame with a light blue fill.
+ *
+ * @param rect The area on the screen, in pixels.
+ */
+private fun DrawScope.drawSelection(rect: Rect) {
+    drawRect(color = Color(0x1A2196F3), topLeft = rect.topLeft, size = rect.size)
+    drawRect(
+        color = Color(0xFF2196F3),
+        topLeft = rect.topLeft,
+        size = rect.size,
+        style = Stroke(width = 3.dp.toPx())
+    )
 }
 
 /**
@@ -440,6 +566,7 @@ private fun RegionSelectorSheet(
     uiState: RegionSelectorUiState,
     downloadProgress: com.openhiker.core.model.RegionDownloadProgress?,
     isDownloading: Boolean,
+    isSelecting: Boolean,
     onZoomRangeChanged: (Int, Int) -> Unit,
     onNameChanged: (String) -> Unit,
     onTileServerSelected: (TileServer) -> Unit,
@@ -505,10 +632,10 @@ private fun RegionSelectorSheet(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = if (uiState.selectedBounds != null) {
-                    "${uiState.estimatedTileCount} tiles"
-                } else {
-                    "Drag on map to select area"
+                text = when {
+                    isSelecting -> "Drag on the map to draw the area"
+                    uiState.selectedBounds != null -> "${uiState.estimatedTileCount} tiles"
+                    else -> "Tap Select Area to choose what to download"
                 },
                 style = MaterialTheme.typography.bodyMedium
             )
