@@ -40,6 +40,7 @@ class CollectTilesTest {
     private val tiles = (0 until 151).map { TileCoordinate(x = it, y = 0, z = 8) }
     private val localTiles = tiles.take(3).toSet()
     private val failingTile = tiles.last()
+    private val fetchedTile = TileFetch.Tile(byteArrayOf(2))
 
     private val fetched = mutableListOf<TileCoordinate>()
     private val batches = mutableListOf<List<TileCoordinate>>()
@@ -47,7 +48,7 @@ class CollectTilesTest {
 
     /** Runs [collectTiles] over [tiles] with batches of 40, recording what it does. */
     private suspend fun collect(
-        fetchTile: suspend (TileCoordinate) -> ByteArray?
+        fetchTile: suspend (TileCoordinate) -> TileFetch
     ): TileCollection = collectTiles(
         tiles = tiles,
         localTile = { if (it in localTiles) byteArrayOf(1) else null },
@@ -65,10 +66,10 @@ class CollectTilesTest {
         val result = collect { tile ->
             fetched += tile
             delay(100)
-            if (tile == failingTile) null else byteArrayOf(2)
+            if (tile == failingTile) TileFetch.Missing("gone") else fetchedTile
         }
 
-        assertEquals(TileCollection(stored = 150, failed = 1), result)
+        assertEquals(TileCollection(stored = 150, failed = 1, failureReason = "gone"), result)
         assertEquals(listOf(40, 40, 40, 30), batches.map { it.size })
         assertEquals((tiles - failingTile).toSet(), batches.flatten().toSet())
         assertEquals(150, batches.flatten().size)
@@ -79,11 +80,43 @@ class CollectTilesTest {
     fun `tiles the device already has are not fetched`() = runTest {
         collect { tile ->
             fetched += tile
-            byteArrayOf(2)
+            fetchedTile
         }
 
         assertEquals((tiles - localTiles).toSet(), fetched.toSet())
         assertEquals(tiles.size - localTiles.size, fetched.size)
+    }
+
+    @Test
+    fun `a complete region has no failure reason`() = runTest {
+        assertEquals(TileCollection(151, 0, failureReason = null), collect { fetchedTile })
+    }
+
+    @Test
+    fun `the most frequent reason is reported`() = runTest {
+        val result = collect { tile ->
+            when (tile.x) {
+                in 10..12 -> TileFetch.Missing("often")
+                150 -> TileFetch.Missing("last")
+                else -> fetchedTile
+            }
+        }
+        assertEquals(TileCollection(147, 4, "often"), result)
+    }
+
+    @Test
+    fun `a server that wants no more requests ends the fetching and keeps the tiles so far`() = runTest {
+        val result = collect { tile ->
+            fetched += tile
+            when {
+                tile.x < 50 -> fetchedTile
+                tile.x < 60 -> TileFetch.Missing("often")
+                else -> TileFetch.Missing("busy", endsDownload = true)
+            }
+        }
+        assertEquals(TileCollection(stored = 50, failed = 101, failureReason = "busy"), result)
+        assertEquals(50, batches.flatten().size)
+        assertTrue("${fetched.size} tiles asked for", fetched.size <= 60 - localTiles.size + 4)
     }
 
     @Test
@@ -92,7 +125,7 @@ class CollectTilesTest {
             collect { tile ->
                 fetched += tile
                 delay(1_000)
-                byteArrayOf(2)
+                fetchedTile
             }
         }
         advanceTimeBy(2_500)

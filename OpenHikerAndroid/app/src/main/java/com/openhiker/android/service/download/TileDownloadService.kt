@@ -42,6 +42,9 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.takeWhile
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
@@ -59,13 +62,29 @@ import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** What became of one tile that was asked for from the server. */
+internal sealed interface TileFetch {
+    /** The tile arrived; [data] is its image data. */
+    class Tile(val data: ByteArray) : TileFetch
+
+    /**
+     * The tile was given up.
+     *
+     * @property reason What went wrong and what to do, for the user (see [tileFailureReason]).
+     * @property endsDownload Whether the server should not be asked for any other tile either.
+     */
+    data class Missing(val reason: String, val endsDownload: Boolean = false) : TileFetch
+}
+
 /**
  * How many tiles [collectTiles] stored and how many it had to leave out.
  *
  * @property stored Tiles handed on to be written to the region.
  * @property failed Tiles the device did not have and the server did not deliver.
+ * @property failureReason Why tiles were left out, for the user, or null if none was. If
+ *   there were several reasons, the one that ended the download, else the most frequent.
  */
-internal data class TileCollection(val stored: Int, val failed: Int)
+internal data class TileCollection(val stored: Int, val failed: Int, val failureReason: String?)
 
 /**
  * Gathers a region's tiles in two passes and hands them on in batches.
@@ -73,12 +92,13 @@ internal data class TileCollection(val stored: Int, val failed: Int)
  * Pass 1 takes the tiles the device already has ([localTile]). No request leaves the
  * device, so there is no rate limit. Pass 2 fetches the rest with [fetchTile], several
  * at a time and rate limited (see [mapConcurrently]). A tile that neither pass delivers
- * is left out of the region and counted.
+ * is left out of the region and counted. When the server wants no more requests
+ * ([TileFetch.Missing.endsDownload]), all tiles still to be fetched are left out.
  *
  * @param tiles Every tile of the region.
  * @param localTile Returns a tile without using the network, or null if the device
  *   does not have it.
- * @param fetchTile Fetches a tile from the server, or returns null if it cannot be had.
+ * @param fetchTile Fetches a tile from the server, or tells why it cannot be had.
  * @param maxInFlight Maximum number of [fetchTile] calls running at the same time.
  * @param startIntervalMs Minimum time in milliseconds between two [fetchTile] starts.
  * @param batchSize Number of tiles handed to [writeBatch] at a time; the last batch
@@ -87,12 +107,12 @@ internal data class TileCollection(val stored: Int, val failed: Int)
  *   must not be kept. Only ever called from the collecting coroutine.
  * @param onTileStored Called for each tile taken, with the tile and the number of
  *   tiles taken so far.
- * @return The number of tiles stored and the number left out.
+ * @return The number of tiles stored, the number left out, and why.
  */
 internal suspend fun collectTiles(
     tiles: List<TileCoordinate>,
     localTile: suspend (TileCoordinate) -> ByteArray?,
-    fetchTile: suspend (TileCoordinate) -> ByteArray?,
+    fetchTile: suspend (TileCoordinate) -> TileFetch,
     maxInFlight: Int,
     startIntervalMs: Long,
     batchSize: Int,
@@ -122,13 +142,28 @@ internal suspend fun collectTiles(
     }
 
     // Pass 2: the rest, fetched from the server in parallel and rate limited.
-    var failed = 0
+    val reasons = mutableMapOf<String, Int>()
+    var finalReason: String? = null
     mapConcurrently(missing, maxInFlight, startIntervalMs, fetchTile)
-        .collect { (tile, data) -> if (data != null) add(tile, data) else failed++ }
+        .takeWhile { (tile, result) ->
+            when (result) {
+                is TileFetch.Tile -> add(tile, result.data)
+                is TileFetch.Missing -> {
+                    reasons.merge(result.reason, 1, Int::plus)
+                    if (result.endsDownload) finalReason = result.reason
+                }
+            }
+            finalReason == null
+        }
+        .collect()
 
     // The tiles left over from the final, partial batch
     if (pending.isNotEmpty()) writeBatch(pending)
-    return TileCollection(stored, failed)
+    return TileCollection(
+        stored = stored,
+        failed = tiles.size - stored,
+        failureReason = finalReason ?: reasons.maxByOrNull { it.value }?.key
+    )
 }
 
 /**
@@ -178,13 +213,63 @@ private const val HTTP_SERVER_ERROR_MIN = 500
 /** The HTTP statuses of a successful answer (2xx). */
 private val HTTP_SUCCESS = 200..299
 
+/** Milliseconds in a minute, to tell the user when to try again. */
+private const val MS_PER_MINUTE = 60_000L
+
+/** Longest wait, in minutes, that is named to the user (a day). A longer one is just "later". */
+private const val MAX_NAMED_WAIT_MINUTES = 24 * 60L
+
+/**
+ * Whether a tile request that failed may turn out differently next time.
+ *
+ * True for a request that got no answer (a network error), a 2xx answer without a tile
+ * image (see [isTileImage]), 408, 429 and every 5xx. Any other status is the server's
+ * final word, for example 404 for a zoom level it does not offer or 403 for a request it
+ * does not allow. Asking again would only add load (#122).
+ *
+ * @param status HTTP status of the answer, or null if the request got no answer.
+ */
+private fun mayChange(status: Int?): Boolean =
+    status == null || status in HTTP_SUCCESS || status == HTTP_REQUEST_TIMEOUT ||
+        status == HTTP_TOO_MANY_REQUESTS || status >= HTTP_SERVER_ERROR_MIN
+
+/**
+ * Whether the server asks for fewer requests: it answered 429, or it named a wait in
+ * `Retry-After`. That concerns the whole download, not just the tile (#137).
+ *
+ * @param status HTTP status of the answer, or null if the request got no answer.
+ * @param retryAfterMs The wait the server asked for in milliseconds, or null.
+ */
+private fun asksForPause(status: Int?, retryAfterMs: Long?): Boolean =
+    status == HTTP_TOO_MANY_REQUESTS || (retryAfterMs != null && mayChange(status))
+
+/**
+ * Tells the user why tiles are missing and what to do about it. Same texts as Apple's
+ * `TileDownloader.failureReason`.
+ *
+ * @param status HTTP status of the last answer, or null if the request got no answer.
+ * @param retryAfterMs The wait the server asked for in milliseconds, or null.
+ * @return One or two sentences that follow "… map tiles could not be downloaded."
+ */
+internal fun tileFailureReason(status: Int?, retryAfterMs: Long?): String = when {
+    status == null ->
+        "The map server could not be reached. Check the internet connection and try again."
+    asksForPause(status, retryAfterMs) -> {
+        // Rounded up, without the overflow that adding to a huge wait would cause
+        val minutes = (retryAfterMs ?: 0).let { it / MS_PER_MINUTE + if (it % MS_PER_MINUTE > 0) 1 else 0 }
+        val time = if (minutes in 1..MAX_NAMED_WAIT_MINUTES) "in about $minutes min" else "later"
+        "The map server asked for a pause. Try again $time."
+    }
+    status in HTTP_SUCCESS -> "The map server did not send a map image. Try again later."
+    mayChange(status) -> "The map server has a problem (HTTP $status). Try again later."
+    else -> "The map server does not provide them (HTTP $status). Choose a lower maximum zoom " +
+        "or another map source."
+}
+
 /**
  * Decides whether a tile request that failed is tried again, and after how long.
  *
- * Tried again: a request that got no answer (a network error), a 2xx answer without a
- * tile image (see [isTileImage]), 408, 429 and every 5xx. Any other status is the
- * server's final word, for example 404 for a zoom level it does not offer or 403 for a
- * request it does not allow. Asking again would only add load (#122).
+ * Only a request that may turn out differently is tried again (see [mayChange]).
  *
  * The wait doubles with each attempt, starting at [INITIAL_BACKOFF_MS]. A longer wait
  * that the server asked for in `Retry-After` replaces it. A tile that would have to
@@ -198,11 +283,7 @@ private val HTTP_SUCCESS = 200..299
  * @return Milliseconds to wait before the next attempt, or null to give the tile up.
  */
 internal fun tileRetryDelayMs(attempt: Int, status: Int?, retryAfterMs: Long?): Long? {
-    if (attempt >= MAX_TILE_ATTEMPTS - 1) return null
-    val mayChange = status == null || status in HTTP_SUCCESS ||
-        status == HTTP_REQUEST_TIMEOUT || status == HTTP_TOO_MANY_REQUESTS ||
-        status >= HTTP_SERVER_ERROR_MIN
-    if (!mayChange) return null
+    if (attempt >= MAX_TILE_ATTEMPTS - 1 || !mayChange(status)) return null
     val waitMs = maxOf(INITIAL_BACKOFF_MS shl attempt, retryAfterMs ?: 0L)
     return waitMs.takeIf { it <= MAX_RETRY_WAIT_MS }
 }
@@ -232,27 +313,41 @@ internal fun retryAfterMs(headers: Headers, nowMs: Long): Long? {
  * failure. Every failure is logged, the one that gives the tile up as a warning; the
  * caller counts the tile as missing and tells the user.
  *
+ * A wait the server asks for ([asksForPause]) holds back the other tiles too. Such an
+ * answer ends the whole download if the wait is longer than [MAX_RETRY_WAIT_MS], or if it
+ * was this tile's last attempt and the server delivered no other tile since its first:
+ * the pause then keeps coming back.
+ *
  * If the request fails for any reason but the tile HTTP client still has an expired
  * copy of the tile, the client answers with that copy and it is returned: an old tile
  * is better in an offline region than a hole.
  *
  * @param client The HTTP client to send the requests with.
  * @param url The tile's URL.
- * @return The tile image data, or null if the tile was given up.
+ * @param gate Spaces the requests of the download that the tile belongs to.
+ * @return The tile, or why it was given up.
  */
-internal suspend fun fetchTileWithRetry(client: OkHttpClient, url: String): ByteArray? {
-    // shortcut: each tile decides alone, so a server that asks for a long pause still
-    // gets one request per remaining tile, and one that keeps asking for up to a minute
-    // slows the download to a crawl; pause or stop the whole download if that is seen.
+internal suspend fun fetchTileWithRetry(
+    client: OkHttpClient,
+    url: String,
+    gate: TileServerGate
+): TileFetch {
+    // shortcut: a tile whose expired copy the client answers with hides the server's
+    // wait; pass the status on from LocalTileInterceptor if that is seen.
+    val deliveredBefore = gate.tilesDelivered
     var attempt = 0
     while (true) {
+        gate.awaitTurn()
         var status: Int? = null
         var serverWaitMs: Long? = null
         val failure = try {
             executeAsync(client.newCall(Request.Builder().url(url).build())).use { response ->
                 val data = if (response.isSuccessful) response.body?.bytes() else null
                 val contentType = response.header("Content-Type")
-                if (data != null && isTileImage(contentType, data)) return data
+                if (data != null && isTileImage(contentType, data)) {
+                    gate.tileArrived()
+                    return TileFetch.Tile(data)
+                }
                 status = response.code
                 serverWaitMs = retryAfterMs(response.headers, System.currentTimeMillis())
                 val asked = serverWaitMs?.let { ", server asks for a wait of $it ms" }.orEmpty()
@@ -264,12 +359,19 @@ internal suspend fun fetchTileWithRetry(client: OkHttpClient, url: String): Byte
         }
 
         val waitMs = tileRetryDelayMs(attempt, status, serverWaitMs)
+        val asksForPause = asksForPause(status, serverWaitMs)
+        val pauseMs = waitMs ?: serverWaitMs ?: 0
+        val endsDownload = asksForPause && (
+            pauseMs > MAX_RETRY_WAIT_MS ||
+                (waitMs == null && gate.tilesDelivered == deliveredBefore)
+            )
+        if (asksForPause && !endsDownload) gate.pause(pauseMs)
         if (waitMs == null) {
             Log.w(TAG, "Tile $url given up after ${attempt + 1} attempt(s): $failure")
-            return null
+            return TileFetch.Missing(tileFailureReason(status, serverWaitMs), endsDownload)
         }
         Log.d(TAG, "Tile $url: $failure; trying again in $waitMs ms")
-        delay(waitMs)
+        if (!asksForPause) delay(waitMs)
         attempt++
     }
 }
@@ -305,15 +407,17 @@ private suspend fun executeAsync(call: Call): Response =
  *   request and without the rate limit; only the rest goes to the server
  * - Concurrency: as many requests in flight as the tile HTTP client allows
  *   (see [mapConcurrently]), because tile servers take about a second per tile
- * - Rate limiting: a new tile is handed to the HTTP client at most every 50ms to
- *   respect OSM policy; retries are spaced by their backoff instead
+ * - Rate limiting: a request, retries included, is handed to the HTTP client at most
+ *   every 50ms to respect OSM policy (see [TileServerGate])
+ * - Server pauses: when the server asks for a wait, all tiles wait; one of more than a
+ *   minute, or one that keeps coming back, ends the fetching (see [fetchTileWithRetry])
  * - Batch processing: Writes to the database every [TILES_PER_BATCH] tiles, each
  *   batch in one transaction that never spans a suspension
  * - Retry: up to four attempts, waiting 2s, 4s and 8s between them or as long as
  *   the server asks; a tile the server refuses (403, 404) is asked for once (see
  *   [tileRetryDelayMs])
- * - Missing tiles: a tile that is given up is left out, logged and counted;
- *   a download that gets no tile at all fails
+ * - Missing tiles: a tile that is given up is left out, logged and counted, and the
+ *   user is told why; a download that gets no tile at all fails
  * - Subdomain distribution: Deterministic hash for HTTP cache coherence
  */
 @Singleton
@@ -390,13 +494,17 @@ class TileDownloadService @Inject constructor(
                 status = DownloadStatus.DOWNLOADING
             )
 
-            // Batches are written and progress is reported from this coroutine only, so
-            // the store has a single writer.
-            val (downloadedCount, failedCount) = collectTiles(
+            val gate = TileServerGate(
+                startIntervalMs = RATE_LIMIT_DELAY_MS,
+                onPause = { _progress.update { it?.copy(status = DownloadStatus.WAITING_FOR_SERVER) } }
+            )
+            // Batches are written and stored tiles are reported from this coroutine only,
+            // so the store has a single writer.
+            val (downloadedCount, failedCount, failureReason) = collectTiles(
                 tiles = allTiles,
                 localTile = { tile -> localTile(tile, tileServer) },
                 fetchTile = { tile ->
-                    fetchTileWithRetry(httpClient, tileServer.buildTileUrl(tile.x, tile.y, tile.z))
+                    fetchTileWithRetry(httpClient, tileServer.buildTileUrl(tile.x, tile.y, tile.z), gate)
                 },
                 maxInFlight = httpClient.dispatcher.maxRequests,
                 startIntervalMs = RATE_LIMIT_DELAY_MS,
@@ -408,7 +516,12 @@ class TileDownloadService @Inject constructor(
                         totalTiles = totalTiles,
                         downloadedTiles = stored,
                         currentZoom = tile.z,
-                        status = DownloadStatus.DOWNLOADING
+                        // Tiles asked for before a pause still arrive during it
+                        status = if (gate.isPaused) {
+                            DownloadStatus.WAITING_FOR_SERVER
+                        } else {
+                            DownloadStatus.DOWNLOADING
+                        }
                     )
                 }
             )
@@ -416,10 +529,10 @@ class TileDownloadService @Inject constructor(
             store.close()
 
             if (failedCount > 0) {
-                Log.w(TAG, "Region $regionId: $failedCount of $totalTiles tiles could not be downloaded")
+                Log.w(TAG, "Region $regionId: $failedCount of $totalTiles tiles could not be downloaded. $failureReason")
             }
             if (downloadedCount == 0) {
-                throw IOException("None of the $totalTiles map tiles could be downloaded")
+                throw IOException("None of the $totalTiles map tiles could be downloaded. $failureReason")
             }
 
             // Build routing graph (OSM trail data + elevation + routing database)
@@ -450,7 +563,8 @@ class TileDownloadService @Inject constructor(
                         totalTiles = totalTiles,
                         downloadedTiles = downloadedCount,
                         currentZoom = maxZoom,
-                        status = DownloadStatus.COMPLETED
+                        status = DownloadStatus.COMPLETED,
+                        missingTilesReason = failureReason
                     )
                 }
             )
@@ -579,8 +693,8 @@ class TileDownloadService @Inject constructor(
         private val ONLY_IF_CACHED = CacheControl.Builder().onlyIfCached().build()
 
         /**
-         * Minimum time between handing two tiles to the HTTP client, in milliseconds
-         * (OSM policy compliance). Retries are spaced by their backoff instead.
+         * Minimum time between handing two requests to the HTTP client, in milliseconds
+         * (OSM policy compliance).
          */
         private const val RATE_LIMIT_DELAY_MS = 50L
 

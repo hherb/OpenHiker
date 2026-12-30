@@ -25,3 +25,5 @@ cache, and browsing never fills it.
   iOS and macOS share. The policy is Android's (#122). Unlike Android, a download ends with the network
   error when no request of a batch of up to 150 tiles gets an answer, and either two tiles got none or one
   waited in vain for a connection.
+- The pause that all tiles share when the server asks for one, and the reason for missing tiles (#137), as on
+  Android.

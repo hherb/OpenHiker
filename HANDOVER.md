@@ -4,7 +4,7 @@ Working notes for picking up in-flight work. Each section is one self-contained 
 start, and how to verify. Remove a section once its slice has landed. Add a new section when handing off new
 work. Planned work that has not started lives in `ROADMAP.md`.
 
-Last updated: 2026-12-27.
+Last updated: 2026-12-28.
 
 ---
 
@@ -18,8 +18,8 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
   sync, the native macOS app). Since then: P2P sharing, mapless trail display, on-demand tile requests from the
   watch, periodic route sync, and a watchOS toolbar below the map.
 - **Android:** phases 1–5 merged (PRs #14, #20, #26, #33, #34). MapLibre offline maps, A* routing, navigation,
-  history, waypoints, export, community routes, cloud-drive sync, settings. Last Android change: 2026-12-27
-  (a 2xx answer that is no image is not a tile, #142).
+  history, waypoints, export, community routes, cloud-drive sync, settings. Last Android change: 2026-12-28
+  (a pause the tile server asks for holds back the whole download, #137).
 - **Android tiles** (PRs #118, #119). A region download fetches up to 18 tiles at once (6 per host, a new
   request at most every 50 ms; `mapConcurrently`) and writes them in batches of 150, one transaction per
   batch. Browsing and downloading load tiles through one lookup: a downloaded region of the same map source
@@ -29,38 +29,46 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
   tile is tried again only when the answer may change (#122; `tileRetryDelayMs`, `retryAfterMs` and
   `fetchTileWithRetry` in `TileDownloadService.kt`, tested in `TileRetryTest` against MockWebServer): no
   answer, an empty tile, 408, 429 and 5xx get up to four attempts, waiting 2 s, 4 s and 8 s, or as long as
-  `Retry-After` asks if that is longer. One of more than a minute gives the tile up, and a tile the server
-  refuses (403, 404) is asked for once. Each tile decides alone, so a server that asks for a long pause
-  still gets one request for each tile that is left (#137). A 2xx answer is a tile only if the server calls
-  it an image (`Content-Type: image/…`) or it starts with the PNG signature (#142; `isTileImage` in
-  `NetworkModule.kt`, same rule as Apple's `TileDownloader.isTileImage`). Any other one, such as an error
-  page sent with status 200, is not kept in the disk cache (browsing included), and the download tries it
-  again like an empty tile. An answer cached or stored before this fix is not checked.
-  The last step of a download, adding the region to the list and reporting it complete, cannot be cancelled
+  `Retry-After` asks if that is longer. A tile the server refuses (403, 404) is asked for once. All requests
+  of a download, retries included, pass one `TileServerGate` (#137): it keeps them 50 ms apart, and a 429, or
+  a retryable answer with `Retry-After`, pauses them all (status `WAITING_FOR_SERVER`, "The map server asked
+  for a pause. Waiting…"). The server is not asked for any more tiles if it wants more than a minute, or if a
+  tile was told to wait on its last attempt and no other tile arrived since its first. The region then keeps
+  the tiles it has; a download without any tile fails. The missing-tiles note and the failure message say why
+  tiles are missing and what to do (`tileFailureReason`, `missingTilesNote`): the reason that ended the
+  requests, else the most frequent one. Not covered: a 5xx without `Retry-After` still costs each tile its own
+  four attempts, and on Android an expired cached copy hides the server's wait. A 2xx answer is a tile only if
+  the server calls it an image (`Content-Type: image/…`) or it starts with the PNG signature (#142;
+  `isTileImage` in `NetworkModule.kt`, same rule as Apple's `TileDownloader.isTileImage`). Any other one, such
+  as an error page sent with status 200, is not kept in the disk cache (browsing included), and the download
+  tries it again like an empty tile. An answer cached or stored before this fix is not checked. The last step
+  of a download, adding the region to the list and reporting it complete, cannot be cancelled
   (`listFinishedRegion`, #129): the save used to throw when a cancel arrived while it wrote, and the download
   then deleted the files of a region that was already on the list. A cancel before that step still removes the
   files. Details, emulator checks and open points: `docs/TODO/Android/shared-tile-lookup.md`. iOS and macOS
   are not started (see `ROADMAP.md`).
 - **Apple region download** (#135, `TileDownloader`, iOS and macOS) uses the same retry policy
-  (`tileRetryDelay`, `retryAfter(in:now:)`, `fetchTile`) and has the same limits (#137). `downloadRegion`
-  returns a `RegionTileDownload`: the file, `totalTiles`, `storedTiles` (now the region's tile count) and
-  `missingTilesNote`, which the three download screens show as a "Map Incomplete" alert. A tile request from
-  the watch only logs it (#82). A download that fails or is cancelled deletes its file; its tiles stay in
-  `TileCache`. The four download callers end with `RegionStorage.saveDownloadedRegion` (#140): it checks for a
-  cancel, saves the region, and deletes the map file and the routing database if either fails, as Android does.
-  So a cancel during the routing build on the iOS map screen saves nothing. A P2P receive still uses
-  `saveRegion` (#130). Two rules Android does not have, because the session waits up to 300 s for a connection
-  (`waitsForConnectivity`). A request that took that long waited in vain for a connection and is the tile's
-  last (`waitedForConnection`); one that seems to have taken over 360 s was held up by a suspended app and is
-  tried again. A batch (up to 150 tiles) in which no request got an answer ends the download with the network
-  error if two tiles got none or one waited in vain; a single unanswered tile is only left out. The session
-  keeps no HTTP cache, or an empty tile could answer its own retry. Tests: `TileDownloaderTests` (a
-  `URLProtocol` stub behind the app's own session configuration). Found on the way: `WritableTileStore` bound
-  strings SQLite read after they were freed, so region files made on iOS and macOS before this fix hold
-  damaged `metadata` (name, zoom range, bounds). Their tiles are fine; the route planner then falls back to
-  zoom 0 to 22. A 2xx answer that is no image is tried again like an empty tile and never stored or cached
-  (#142, `isTileImage`, see Android tiles above). Open from the review of PR #138: the download stops while
-  the phone is locked (#139), and an incomplete watch-requested map is sent again (#141).
+  (`tileRetryDelay`, `retryAfter(in:now:)`, `fetchTile`), the same shared pause (#137; `RegionDownload`,
+  `waitForTurn`, status `.waitingForServer`) and the same texts (`failureReason`). After a stop it still adds
+  the tiles that are in `TileCache`. `downloadRegion` returns a `RegionTileDownload`: the file, `totalTiles`,
+  `storedTiles` (now the region's tile count) and `missingTilesNote`, which the three download screens show as
+  a "Map Incomplete" alert. A tile request from the watch only logs it (#82). A download that fails or is
+  cancelled deletes its file; its tiles stay in `TileCache`. The four download callers end with
+  `RegionStorage.saveDownloadedRegion` (#140): it checks for a cancel, saves the region, and deletes the map
+  file and the routing database if either fails, as Android does. So a cancel during the routing build on the
+  iOS map screen saves nothing. A P2P receive still uses `saveRegion` (#130). Two rules Android does not have,
+  because the session waits up to 300 s for a connection (`waitsForConnectivity`). A request that took that
+  long waited in vain for a connection and is the tile's last (`waitedForConnection`); one that seems to have
+  taken over 360 s was held up by a suspended app and is tried again. A batch (up to 150 tiles) in which no
+  request got an answer ends the download with the network error if two tiles got none or one waited in vain;
+  a single unanswered tile is only left out. The session keeps no HTTP cache, or an empty tile could answer
+  its own retry. Tests: `TileDownloaderTests` (a `URLProtocol` stub behind the app's own session
+  configuration). Found on the way: `WritableTileStore` bound strings SQLite read after they were freed, so
+  region files made on iOS and macOS before this fix hold damaged `metadata` (name, zoom range, bounds). Their
+  tiles are fine; the route planner then falls back to zoom 0 to 22. A 2xx answer that is no image is tried
+  again like an empty tile and never stored or cached (#142, `isTileImage`, see Android tiles above). Open
+  from the review of PR #138: the download stops while the phone is locked (#139), and an incomplete
+  watch-requested map is sent again (#141).
 - **Android region list** (#123). `RegionRepository` reads `regions_metadata.json` on first use, whichever
   call comes first: `loadAll`, a change, or the tile lookup's blocking `regionsForTileLookup`. So a save after
   process death no longer writes a list that holds only the new region, and the first tile requests of a
@@ -275,23 +283,24 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
 - **Waypoint categories** are stored as the shared raw value (`waterSource`) on all platforms. Android's
   Room DB v2 migrates v1 rows that held the enum name. Read stored strings with
   `WaypointCategory.fromStored`, which accepts both forms (#61).
-- **Last PRs:** #144 (Apple and Android #142), #143 (Apple #140), #138 (Apple #135), #136 (Android #122), #134
-  (Android #129), #131 (Apple #125), #127 (Android #123), #119 (Android shared tile lookup), #118 (Android
-  parallel tile download), #116 (#115), #114 (#112, #113), #111 (#110, #105 part 3), #109 (#107), #108 (Android
-  #102), #106 (#104, #105 parts 1–2), #103 (Android #77, Apple #80), #101 (Android #100), #99 (Android #72), #97
-  (Apple #84, #86), #96 (Android #95), #94 (Apple #91, #93), #92 (Apple #89), #88 (Apple #85), #83 (Apple #78,
-  #81), #79 (Apple #75), #76 (Android #74), #73 (Android #68), #70 (#61 plus Android sync of saved routes and
-  waypoints; fixes #69), #67 (Android waypoint altitude, #65), #64 (Apple invalid altitudes, #63).
+- **Last PRs:** #146 (Apple and Android #137), #144 (Apple and Android #142), #143 (Apple #140), #138 (Apple
+  #135), #136 (Android #122), #134 (Android #129), #131 (Apple #125), #127 (Android #123), #119 (Android
+  shared tile lookup), #118 (Android parallel tile download), #116 (#115), #114 (#112, #113), #111 (#110, #105
+  part 3), #109 (#107), #108 (Android #102), #106 (#104, #105 parts 1–2), #103 (Android #77, Apple #80), #101
+  (Android #100), #99 (Android #72), #97 (Apple #84, #86), #96 (Android #95), #94 (Apple #91, #93), #92 (Apple
+  #89), #88 (Apple #85), #83 (Apple #78, #81), #79 (Apple #75), #76 (Android #74), #73 (Android #68), #70 (#61
+  plus Android sync of saved routes and waypoints; fixes #69), #67 (Android waypoint altitude, #65), #64
+  (Apple invalid altitudes, #63).
 - **User manuals** for all four platforms are in `docs/user/` (commit `0913fe4`).
 
-## Baseline (checked 2026-12-27; Xcode 27.3)
+## Baseline (checked 2026-12-28; Xcode 27.3)
 
 | Gate | Command (see `.claude/skills/nextsession/SKILL.md`) | Result |
 |---|---|---|
-| iOS tests (`OpenHikerTests`) | `xcodebuild test … -scheme OpenHiker` on `iPhone 17,OS=27.0` | **208/208 pass** (2026-12-27) |
+| iOS tests (`OpenHikerTests`) | `xcodebuild test … -scheme OpenHiker` on `iPhone 17,OS=27.0` | **217/217 pass** (2026-12-28) |
 | watchOS build | `… -scheme 'OpenHiker Watch App'` on `Apple Watch Ultra 3 (49mm),OS=26.5` | builds |
 | macOS build | `… -scheme 'OpenHiker macOS' -destination 'platform=macOS'` | builds |
-| Android tests | `cd OpenHikerAndroid && ./gradlew test --continue` | all pass (`:core` 354/354, `:app` 348/348 per variant; 2026-12-27) |
+| Android tests | `cd OpenHikerAndroid && ./gradlew test --continue` | all pass (`:core` 356/356, `:app` 364/364 per variant; 2026-12-28) |
 
 The older destinations (iPhone 16 Pro, Apple Watch Ultra 2) only have old runtimes installed (iOS 18.4, watchOS
 11.x), and the iPhone 16 Pro run failed to find a destination (exit 70). CLAUDE.md and the skills now pin current
@@ -361,8 +370,8 @@ and WeatherKit framework build files kept Xcode-generated IDs (`6F81…`), not t
 - #139: iOS: a region download stops while the phone is locked. Needs a check on a real iPhone.
 - #141: Apple: an incomplete map requested by the watch is found and sent again for every later request
   inside its area. Needs a decision: download again, or show the missing count on the phone.
-- #137: Android and Apple region download: each tile decides alone, so a server that asks for a pause is not
-  left alone by the download as a whole, and the user is not told why tiles failed.
+- #145: Android and Apple region download: a server that answers every request with a 5xx without
+  `Retry-After` keeps the download busy for a long time, since each tile still uses its own four attempts.
 - #23: Android service and ViewModel test coverage. Pattern for a ViewModel whose collaborators need a
   Context: an `internal` constructor that takes their flows and functions, and an `@Inject` constructor
   that passes them in (`SyncStatusViewModel`, tested in `SyncStatusViewModelTest`). Register test

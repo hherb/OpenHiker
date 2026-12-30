@@ -282,10 +282,11 @@ MapLibre asks for a tile once and not again after a failure (seen with MapLibre 
 
 `TileDownloadService` respects OpenStreetMap tile usage policy with:
 - **Local tiles first**: tiles the shared tile lookup can supply without the network are taken without the rate limit
-- **50ms minimum delay** between handing two tiles to the HTTP client (about 20 tiles/sec at most); retries are spaced by their backoff
+- **50ms minimum delay** between handing two requests to the HTTP client, retries included (about 20 per second at most; `TileServerGate`)
+- **Shared pause**: a 429, or a retryable answer with `Retry-After`, holds back all tiles of the download. If the server asks for more than a minute, or keeps asking without delivering a tile, it is not asked again and the region keeps the tiles it has
 - **18 concurrent requests** max, 6 per host across the three subdomains of OpenTopoMap and CyclOSM (same as iOS); OpenStreetMap Standard has one host and stays at 6
-- **Exponential backoff** retry, only when the answer may change (no answer, an empty tile or a 2xx answer that is no image, 408, 429, 5xx): up to 4 attempts, waiting 2s, 4s and 8s, or as long as the server's `Retry-After` asks if that is longer; a tile that would have to wait more than a minute is given up. A tile the server refuses (403, 404) is asked for once
-- **Missing tiles are reported**: a tile that is given up is left out, logged and counted; a download that gets no tile at all fails
+- **Exponential backoff** retry, only when the answer may change (no answer, an empty tile or a 2xx answer that is no image, 408, 429, 5xx): up to 4 attempts, waiting 2s, 4s and 8s, or as long as the server's `Retry-After` asks if that is longer. A tile the server refuses (403, 404) is asked for once
+- **Missing tiles are reported**: a tile that is given up is left out, logged and counted, and the user is told why; a download that gets no tile at all fails
 - **150 tiles per batch** transaction for SQLite writes; a transaction never stays open across a coroutine suspension, because Android binds it to one thread
 
 ### Foreground service for hike recording
