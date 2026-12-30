@@ -59,9 +59,11 @@ final class TileDownloaderTests: XCTestCase {
     ///
     /// - Parameters:
     ///   - resourceTimeout: Longest time one request may take, or `nil` for the app's own.
+    ///   - minRequestInterval: Minimum interval between requests; the app's own by default.
     ///   - beforeWait: Runs before each wait, which itself takes no time.
     private func makeDownloader(
         resourceTimeout: TimeInterval? = nil,
+        minRequestInterval: Duration = .milliseconds(50),
         beforeWait: @escaping @Sendable () async throws -> Void = {}
     ) -> TileDownloader {
         let configuration = TileDownloader.makeSessionConfiguration()
@@ -71,6 +73,7 @@ final class TileDownloaderTests: XCTestCase {
             configuration: configuration,
             documentsDirectory: tempDir,
             cachesDirectory: tempDir,
+            minRequestInterval: minRequestInterval,
             sleep: { [waits, clock] in
                 try await beforeWait()
                 waits.append($0)
@@ -340,6 +343,71 @@ final class TileDownloaderTests: XCTestCase {
         StubTileServer.queue(Array(repeating: .status(429), count: 4), for: zoomOneTiles[0])
         let download = try await makeDownloader().downloadRegion(request(1...2)) { _ in }
         XCTAssertEqual(download.storedTiles, 19)
+    }
+
+    // MARK: - downloadRegion: a server that only fails (#145)
+
+    /// Paths of all tiles of the world at `zoom`, in the order a download asks for them.
+    private func paths(zoom: Int) -> [String] {
+        request(zoom...zoom).boundingBox.tileRanges(zoomLevels: zoom...zoom)
+            .flatMap { $0.allTiles() }
+            .map { "/\($0.z)/\($0.x)/\($0.y).png" }
+    }
+
+    /// Makes the server fail all four attempts for each tile at `paths`, without naming a wait.
+    private func breakTheServer(for paths: some Sequence<String>) {
+        for path in paths { StubTileServer.queue(Array(repeating: .status(503), count: 4), for: path) }
+    }
+
+    /// Each tile has its own four attempts, so without a limit a server that only fails would
+    /// keep a large region busy for many minutes. The tiles so far are kept.
+    func testAServerThatFailsTileAfterTileIsNotAskedForTheRest() async throws {
+        breakTheServer(for: paths(zoom: 3))
+        let download = try await makeDownloader(minRequestInterval: .milliseconds(1))
+            .downloadRegion(request(0...4)) { _ in }
+
+        XCTAssertEqual(StubTileServer.requests.filter { $0.hasPrefix("/4/") }, [])
+        XCTAssertEqual(download.storedTiles, [0, 1, 2].map { paths(zoom: $0).count }.reduce(0, +))
+        XCTAssertEqual(download.pendingTiles, download.totalTiles - download.storedTiles)
+        XCTAssertEqual(download.failure, TileDownloader.failure(status: 503, retryAfter: nil))
+        XCTAssertEqual(download.serverWait, 0)
+    }
+
+    /// A tile that arrives shows that the server works, however many it fails for. Those it
+    /// fails for are given up last, because all tiles of a batch are asked for at once.
+    func testAServerThatDeliversTilesInBetweenIsAskedForAll() async throws {
+        let broken = paths(zoom: 3).dropFirst()
+        breakTheServer(for: broken)
+        let download = try await makeDownloader(minRequestInterval: .milliseconds(1))
+            .downloadRegion(request(3...4)) { _ in }
+        XCTAssertEqual(download.storedTiles, download.totalTiles - broken.count)
+    }
+
+    /// Exactly 36 tiles given up end the requests. Refused and cached tiles in between change
+    /// nothing.
+    func testOnlyADeliveredTileShowsThatTheServerWorks() async throws {
+        let downloader = makeDownloader(minRequestInterval: .milliseconds(1))
+        let refused = paths(zoom: 3).prefix(32)
+        for path in refused { StubTileServer.queue([.status(404)], for: path) }
+        _ = try await downloader.downloadRegion(request(3...3)) { _ in } // Caches the other 32
+        StubTileServer.reset()
+
+        let zoomFour = paths(zoom: 4)
+        for path in refused + zoomFour[20..<150] { StubTileServer.queue([.status(404)], for: path) }
+        breakTheServer(for: paths(zoom: 2) + zoomFour.prefix(20)) // 16 + 20 tiles
+        let download = try await downloader.downloadRegion(request(1...4)) { _ in }
+
+        // The second batch of zoom 4
+        XCTAssertTrue(Set(zoomFour.dropFirst(150)).isDisjoint(with: StubTileServer.requests))
+        XCTAssertEqual(download.failure, TileDownloader.failure(status: 503, retryAfter: nil))
+    }
+
+    /// A refused tile costs one request and says nothing about the others.
+    func testTilesTheServerRefusesForGoodDoNotEndTheRequests() async throws {
+        for path in paths(zoom: 3) { StubTileServer.queue([.status(404)], for: path) }
+        let download = try await makeDownloader(minRequestInterval: .milliseconds(1))
+            .downloadRegion(request(3...4)) { _ in }
+        XCTAssertEqual(download.storedTiles, paths(zoom: 4).count)
     }
 
     /// Tiles from the cache need no request, so a server that wants none does not matter.
@@ -750,6 +818,26 @@ final class TileDownloaderTests: XCTestCase {
         let busy = try await makeDownloader().completeRegion(region(first, 0...1), fileURL: first.fileURL)
         XCTAssertEqual(busy.storedTiles, 4)
         XCTAssertEqual(busy.pendingTiles, 1)
+    }
+
+    /// A block of tiles the server always fails for ends an attempt early. It must not keep the
+    /// tiles after it, higher zoom levels included, from ever being asked for (#145).
+    func testACompletionReachesTheTilesBehindABlockThatAlwaysFails() async throws {
+        let file = tempDir.appendingPathComponent("empty.mbtiles")
+        try WritableTileStore(
+            path: file.path, metadata: ["attribution": TileDownloader.TileServer.osmTopo.attribution]
+        ).close()
+        let empty = Region(
+            name: "Empty", boundingBox: request(3...4).boundingBox, zoomLevels: 3...4, tileCount: 0,
+            fileSizeBytes: 0
+        )
+        // As many as the downloader asks for in one batch
+        let broken = (paths(zoom: 3) + paths(zoom: 4)).prefix(150)
+        breakTheServer(for: broken)
+
+        let completed = try await makeDownloader(minRequestInterval: .milliseconds(1))
+            .completeRegion(empty, fileURL: file)
+        XCTAssertEqual(completed.storedTiles, completed.totalTiles - broken.count)
     }
 
     /// Without a network there is nothing to add, but the region is still to be completed.

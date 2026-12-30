@@ -34,3 +34,4 @@ With the real OpenTopoMap server: a region with 4 of 18 tiles had all 18 twelve 
 - Routing data that could not be built is not tried again, and a download the system kills midway is lost (#147).
 - Tiles the server refused are asked for again as long as others are pending, and a temporary 403 counts as final
   (#149). A damaged file or a full disk is only logged (#150).
+- Returning to the app asks a failing server again at once, for each incomplete region (#153).
