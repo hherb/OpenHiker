@@ -117,6 +117,17 @@ class RegionRepositoryTest {
     }
 
     @Test
+    fun `a completion problem lasts until the tiles are updated`() = runTest {
+        val repo = repository().apply { save(regionA); save(regionB) }
+
+        repo.reportCompletionProblem("region-a", "The storage is full.")
+        repo.reportCompletionProblem("region-b", "The map file is missing.")
+        repo.updateTiles("region-a", tileCount = 1600, pendingTiles = 7)
+
+        assertEquals(mapOf("region-b" to "The map file is missing."), repo.completionProblems.value)
+    }
+
+    @Test
     fun `a tile file that cannot be replaced leaves the counts as they are`() = runTest {
         val repo = repository().apply { save(regionA) }
         val missing = File(repo.regionsDirectory, "missing")

@@ -19,8 +19,11 @@
 package com.openhiker.android.service.download
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabaseCorruptException
+import android.database.sqlite.SQLiteFullException
 import android.util.Log
 import com.openhiker.android.data.db.tiles.TileStore
+import com.openhiker.android.data.db.tiles.TileStoreError
 import com.openhiker.android.data.db.tiles.WritableTileStore
 import com.openhiker.android.data.repository.RegionRepository
 import com.openhiker.android.di.TileDownloadClient
@@ -90,6 +93,29 @@ internal sealed interface TileFetch {
 internal data class TileFailure(val cause: String, val advice: String, val mayChange: Boolean) {
     /** Cause and advice, to follow "… map tiles could not be downloaded." */
     val text: String get() = "$cause $advice"
+}
+
+/**
+ * Tells the user why a region could not be completed and what to do about it (#150). Apple
+ * has the same texts (`RegionCompleter.problem`).
+ *
+ * @param error What an attempt threw. The network and the server are never the reason:
+ *   [collectTiles] reports those in its result.
+ */
+internal fun completionProblem(error: Throwable): String {
+    val causes = generateSequence(error) { it.cause }
+    return when {
+        causes.any { it is SQLiteFullException || it.message.orEmpty().contains("ENOSPC") } ->
+            "The missing map tiles cannot be added because the storage is full. " +
+                "Free some space, and OpenHiker tries again."
+        error is TileStoreError.FileNotFound ->
+            "The map file of this region is missing. Delete the region and download it again."
+        // "no such table": a database without the table of tiles, such as an empty file
+        causes.any { it is SQLiteDatabaseCorruptException || it.message.orEmpty().contains("no such table") } ->
+            "The map file of this region is damaged. Delete the region and download it again."
+        else ->
+            "The missing map tiles could not be added. OpenHiker tries again later. (${error.message})"
+    }
 }
 
 /**
@@ -746,6 +772,8 @@ class TileDownloadService @Inject constructor(
      * file open, and MapLibre reads it with an SQLite of its own: a write to the file by
      * Android's SQLite could make such a read fail and end the app.
      *
+     * A problem on the device is reported to the repository, which the region list shows.
+     *
      * @return True if no tile is left that is worth another try. Also true if the region's
      *   file is gone or its tile server is unknown, because trying again cannot help then.
      */
@@ -753,6 +781,7 @@ class TileDownloadService @Inject constructor(
         val path = regionRepository.mbtilesPath(region.id)
         if (!File(path).exists()) {
             Log.w(TAG, "Region ${region.id} cannot be completed: its file is missing")
+            regionRepository.reportCompletionProblem(region.id, completionProblem(TileStoreError.FileNotFound(path)))
             return true
         }
         return try {
@@ -807,6 +836,7 @@ class TileDownloadService @Inject constructor(
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "Region ${region.id} could not be completed, trying again later", e)
+            regionRepository.reportCompletionProblem(region.id, completionProblem(e))
             false
         } finally {
             completionDirectory.deleteRecursively()

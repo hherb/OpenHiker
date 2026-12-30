@@ -32,8 +32,8 @@ import AppKit
 enum TileStoreError: Error, LocalizedError {
     /// The SQLite database connection has not been opened yet
     case databaseNotOpen
-    /// A SQLite operation failed with the given error message
-    case databaseError(String)
+    /// A SQLite operation failed with the given error message and SQLite result code
+    case databaseError(String, code: Int32)
     /// The requested tile was not found in the database
     case tileNotFound
     /// The tile data in the database is corrupted or unreadable
@@ -45,7 +45,7 @@ enum TileStoreError: Error, LocalizedError {
         switch self {
         case .databaseNotOpen:
             return "Database is not open"
-        case .databaseError(let message):
+        case .databaseError(let message, _):
             return "Database error: \(message)"
         case .tileNotFound:
             return "Tile not found"
@@ -139,7 +139,7 @@ final class TileStore: @unchecked Sendable {
         guard result == SQLITE_OK, let db = dbPointer else {
             let errorMessage = String(cString: sqlite3_errmsg(dbPointer))
             sqlite3_close(dbPointer)
-            throw TileStoreError.databaseError(errorMessage)
+            throw TileStoreError.databaseError(errorMessage, code: result)
         }
 
         self.db = db
@@ -202,7 +202,7 @@ final class TileStore: @unchecked Sendable {
         var statement: OpaquePointer?
 
         guard sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK else {
-            throw TileStoreError.databaseError(String(cString: sqlite3_errmsg(db)))
+            throw TileStoreError.databaseError(String(cString: sqlite3_errmsg(db)), code: sqlite3_errcode(db))
         }
         defer { sqlite3_finalize(statement) }
 
@@ -213,7 +213,7 @@ final class TileStore: @unchecked Sendable {
         let step = sqlite3_step(statement)
         guard step == SQLITE_ROW else {
             if step == SQLITE_DONE { throw TileStoreError.tileNotFound }
-            throw TileStoreError.databaseError(String(cString: sqlite3_errmsg(db)))
+            throw TileStoreError.databaseError(String(cString: sqlite3_errmsg(db)), code: sqlite3_errcode(db))
         }
 
         guard let blob = sqlite3_column_blob(statement, 0) else {
@@ -269,7 +269,7 @@ final class TileStore: @unchecked Sendable {
                 """
             var statement: OpaquePointer?
             guard sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK else {
-                throw TileStoreError.databaseError(String(cString: sqlite3_errmsg(db)))
+                throw TileStoreError.databaseError(String(cString: sqlite3_errmsg(db)), code: sqlite3_errcode(db))
             }
             defer { sqlite3_finalize(statement) }
 
@@ -312,7 +312,7 @@ final class TileStore: @unchecked Sendable {
             let query = "SELECT zoom_level, tile_column, tile_row FROM tiles WHERE length(tile_data) > 0"
             var statement: OpaquePointer?
             guard sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK else {
-                throw TileStoreError.databaseError(String(cString: sqlite3_errmsg(db)))
+                throw TileStoreError.databaseError(String(cString: sqlite3_errmsg(db)), code: sqlite3_errcode(db))
             }
             defer { sqlite3_finalize(statement) }
 
@@ -326,7 +326,7 @@ final class TileStore: @unchecked Sendable {
                 step = sqlite3_step(statement)
             }
             guard step == SQLITE_DONE else {
-                throw TileStoreError.databaseError(String(cString: sqlite3_errmsg(db)))
+                throw TileStoreError.databaseError(String(cString: sqlite3_errmsg(db)), code: sqlite3_errcode(db))
             }
             return tiles
         }
@@ -495,7 +495,7 @@ final class WritableTileStore: @unchecked Sendable {
         guard result == SQLITE_OK, let db = dbPointer else {
             let errorMessage = String(cString: sqlite3_errmsg(dbPointer))
             sqlite3_close(dbPointer)
-            throw TileStoreError.databaseError(errorMessage)
+            throw TileStoreError.databaseError(errorMessage, code: result)
         }
         return db
     }
@@ -538,7 +538,7 @@ final class WritableTileStore: @unchecked Sendable {
             var statement: OpaquePointer?
 
             guard sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK else {
-                throw TileStoreError.databaseError(String(cString: sqlite3_errmsg(db)))
+                throw TileStoreError.databaseError(String(cString: sqlite3_errmsg(db)), code: sqlite3_errcode(db))
             }
             defer { sqlite3_finalize(statement) }
 
@@ -552,7 +552,7 @@ final class WritableTileStore: @unchecked Sendable {
 
             // A tile whose data could not be bound would be stored as NULL
             guard bound == SQLITE_OK, sqlite3_step(statement) == SQLITE_DONE else {
-                throw TileStoreError.databaseError(String(cString: sqlite3_errmsg(db)))
+                throw TileStoreError.databaseError(String(cString: sqlite3_errmsg(db)), code: sqlite3_errcode(db))
             }
         }
     }
@@ -623,7 +623,7 @@ final class WritableTileStore: @unchecked Sendable {
         for (name, value) in metadata {
             var statement: OpaquePointer?
             guard sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK else {
-                throw TileStoreError.databaseError(String(cString: sqlite3_errmsg(db)))
+                throw TileStoreError.databaseError(String(cString: sqlite3_errmsg(db)), code: sqlite3_errcode(db))
             }
             defer { sqlite3_finalize(statement) }
 
@@ -631,7 +631,7 @@ final class WritableTileStore: @unchecked Sendable {
             sqlite3_bind_text(statement, 2, value, -1, Self.sqliteTransient)
 
             guard sqlite3_step(statement) == SQLITE_DONE else {
-                throw TileStoreError.databaseError(String(cString: sqlite3_errmsg(db)))
+                throw TileStoreError.databaseError(String(cString: sqlite3_errmsg(db)), code: sqlite3_errcode(db))
             }
         }
     }
@@ -654,7 +654,7 @@ final class WritableTileStore: @unchecked Sendable {
             if result != SQLITE_OK {
                 let message = errorMessage.map { String(cString: $0) } ?? "Unknown error"
                 sqlite3_free(errorMessage)
-                throw TileStoreError.databaseError(message)
+                throw TileStoreError.databaseError(message, code: result)
             }
         }
     }

@@ -726,9 +726,11 @@ struct RegionsListView: View {
                                     showNoRoutingAlert = true
                                 }
                             } label: {
-                                RegionRowView(region: region, onTransfer: {
-                                    transferToWatch(region)
-                                })
+                                RegionRowView(
+                                    region: region,
+                                    completionProblem: storage.completionProblems[region.id],
+                                    onTransfer: { transferToWatch(region) }
+                                )
                             }
                             .buttonStyle(.plain)
                             .contextMenu {
@@ -865,6 +867,9 @@ struct RegionRowView: View {
     /// The region displayed by this row.
     let region: Region
 
+    /// Why the region's missing tiles cannot be added, or `nil` if nothing is known to be wrong.
+    let completionProblem: String?
+
     /// Callback invoked when the user taps the transfer button.
     let onTransfer: () -> Void
 
@@ -901,7 +906,7 @@ struct RegionRowView: View {
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
 
-                if let note = region.missingTilesNote {
+                if let note = completionProblem ?? region.missingTilesNote {
                     Label(note, systemImage: "exclamationmark.triangle")
                         .font(.caption2)
                         .foregroundStyle(.orange)

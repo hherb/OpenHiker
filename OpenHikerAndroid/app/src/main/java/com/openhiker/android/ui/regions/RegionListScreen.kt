@@ -342,7 +342,7 @@ private fun RegionCard(
                 )
             }
 
-            item.metadata.missingTilesNote?.let { note ->
+            (item.completionProblem ?: item.metadata.missingTilesNote)?.let { note ->
                 Text(
                     text = note,
                     style = MaterialTheme.typography.bodySmall,

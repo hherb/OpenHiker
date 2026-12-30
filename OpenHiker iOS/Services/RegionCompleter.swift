@@ -16,6 +16,7 @@
 // along with OpenHiker. If not, see <https://www.gnu.org/licenses/>.
 
 import Foundation
+import SQLite3
 
 /// Gets the map tiles that are missing from downloaded regions, until none is left.
 ///
@@ -156,25 +157,53 @@ final class RegionCompleter {
         serverPauseEnd = now() + .seconds(wait)
     }
 
-    /// Makes one attempt to complete each region. A failure is logged and does not stop the
-    /// others; the next attempt tries that region again.
+    /// Tells the user why a region could not be completed and what to do about it (#150).
+    /// Android has the same texts (`completionProblem`).
+    ///
+    /// - Parameter error: What an attempt threw. The network and the server are never the
+    ///   reason: ``TileDownloader/completeRegion(_:fileURL:)`` reports those in its result.
+    static func problem(_ error: Error) -> String {
+        switch error {
+        case CocoaError.fileWriteOutOfSpace, POSIXError.ENOSPC, TileStoreError.databaseError(_, code: SQLITE_FULL):
+            return "The missing map tiles cannot be added because the storage is full. "
+                + "Free some space, and OpenHiker tries again."
+        case TileStoreError.fileNotFound:
+            return "The map file of this region is missing. Delete the region and download it again."
+        // SQLITE_ERROR: the file is a database without the table of tiles, such as an empty file
+        case TileStoreError.databaseError(_, code: SQLITE_CORRUPT),
+             TileStoreError.databaseError(_, code: SQLITE_NOTADB),
+             TileStoreError.databaseError(_, code: SQLITE_ERROR):
+            return "The map file of this region is damaged. Delete the region and download it again."
+        default:
+            return "The missing map tiles could not be added. OpenHiker tries again later. "
+                + "(\(error.localizedDescription))"
+        }
+    }
+
+    /// Makes one attempt to complete each region. A failure is logged, kept for the region
+    /// list and does not stop the others; the next attempt tries that region again.
     private func completeRegions() async {
         isCompleting = true
         defer { isCompleting = false }
         storage.loadRegions()
-        for region in incompleteRegions where serverPauseLeft == 0 {
+        for region in storage.regions where region.pendingTiles != 0 && serverPauseLeft == 0 {
             let fileURL = storage.mbtilesURL(for: region)
             do {
+                guard FileManager.default.fileExists(atPath: fileURL.path) else {
+                    throw TileStoreError.fileNotFound(fileURL.path)
+                }
                 let download = try await complete(region, fileURL)
                 respectPause(of: download.serverWait)
                 // An earlier attempt may have put the file in place and failed to record it
                 let mayBeNew = download.fileURL != fileURL || region.pendingTiles != nil
                 guard let saved = try storage.saveCompletedTiles(download, for: region.id) else { continue }
+                storage.completionProblems[region.id] = nil
                 print("Region \(region.id): \(download.storedTiles) of \(download.totalTiles) tiles, "
                     + "\(download.pendingTiles) to go. \(download.failure?.cause ?? "")")
                 if mayBeNew && download.pendingTiles == 0 { onCompleted(saved) }
             } catch {
                 print("Region \(region.id) could not be completed: \(error.localizedDescription)")
+                storage.completionProblems[region.id] = Self.problem(error)
             }
         }
     }

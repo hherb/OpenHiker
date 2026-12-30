@@ -64,6 +64,12 @@ class RegionStorage: ObservableObject {
     /// list is never written over. The region lists show it.
     @Published private(set) var loadError: String?
 
+    /// Why regions could not be completed because of a problem on this device, such as a full
+    /// disk, by region id (#150). The region lists show it in place of
+    /// ``Region/missingTilesNote``. ``RegionCompleter`` sets it at every attempt; it is not
+    /// stored, because a full disk could not take it and the app tries again when it is opened.
+    @Published var completionProblems: [UUID: String] = [:]
+
     private let fileManager = FileManager.default
 
     /// The directory that holds the metadata file and the `regions/` subdirectory.

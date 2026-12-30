@@ -45,6 +45,9 @@ class FakeRegionDataSource(
     /** Test helper: set to make the fake report an unreadable region list. */
     override val loadError = MutableStateFlow<String?>(null)
 
+    /** Test helper: set to make the fake report why regions could not be completed. */
+    override val completionProblems = MutableStateFlow<Map<String, String>>(emptyMap())
+
     /** Test helper: when set, [save], [rename] and [delete] throw it and change nothing. */
     var failure: IOException? = null
 

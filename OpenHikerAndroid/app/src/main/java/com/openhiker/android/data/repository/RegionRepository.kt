@@ -27,6 +27,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -86,6 +87,23 @@ class RegionRepository internal constructor(
      * the last read worked.
      */
     override val loadError: StateFlow<String?> = _loadError.asStateFlow()
+
+    private val _completionProblems = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    /**
+     * See [RegionDataSource.completionProblems] (#150). Kept in memory only: a full disk could
+     * not store it, and the app tries again when it is opened.
+     */
+    override val completionProblems: StateFlow<Map<String, String>> = _completionProblems.asStateFlow()
+
+    /**
+     * Keeps why a region could not be completed, until [updateTiles] is called for it.
+     *
+     * @param regionId The region UUID.
+     * @param problem What is wrong and what to do about it, for the user.
+     */
+    fun reportCompletionProblem(regionId: String, problem: String) =
+        _completionProblems.update { it + (regionId to problem) }
 
     /** Guards [loaded], the metadata file and every change to [_regions]. */
     private val lock = Any()
@@ -175,6 +193,8 @@ class RegionRepository internal constructor(
     /**
      * Records how many tiles a region has after more of them were fetched.
      *
+     * This also ends the region's entry in [completionProblems].
+     *
      * Only the tile counts of the stored region change, so a rename made meanwhile stays,
      * and a region deleted meanwhile is not listed again.
      *
@@ -204,6 +224,7 @@ class RegionRepository internal constructor(
                     }
                 }
             }
+            _completionProblems.update { it - regionId }
         }
 
     /**

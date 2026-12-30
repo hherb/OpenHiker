@@ -24,6 +24,9 @@ none. Before this change the holes stayed until the user deleted the region and 
   hours) until nothing is left to get. It survives a restart of the app or the device. Opening the app does not
   interrupt a running attempt.
 - The Regions tab says how many tiles are missing and whether the app keeps trying or cannot get them.
+- A problem on the device that keeps a region from being completed (full storage, a missing or damaged file) is
+  shown in the Regions tab in place of that note, with what to do about it (#150; `completionProblem`,
+  `RegionRepository.completionProblems`). It is kept in memory only, until an attempt works.
 - A region whose file does not name its map source (`tile_server`, written since 2026-12-24) is not completed.
   Older versions let the user choose the source but did not record it, so a guess could mix two map styles for
   good. The Regions tab then says that the missing tiles cannot be downloaded.
@@ -44,5 +47,7 @@ the network midway kept its finished batches.
   `RegionTilesToFetchTest`.
 - Routing data that could not be built is not tried again, and a download the system kills midway is lost (#147).
 - Tiles the server refused are asked for again as long as others are pending, and a temporary 403 counts as final
-  (#149). A damaged file or a full disk is only logged (#150).
+  (#149).
+- A problem on the device is forgotten when the app's process ends, and an attempt needs a network. So without
+  one, a restarted app says again that it keeps trying.
 - Returning to the app asks a failing server again at once, for each incomplete region (#153).

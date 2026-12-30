@@ -72,7 +72,9 @@ Each region card shows:
 - Name
 - Area coverage
 - Tile count and file size
-- How many map tiles are still missing, if any
+- How many map tiles are still missing, if any. If the phone keeps OpenHiker from adding them, it says why
+  and what to do: free some space when the storage is full, or delete the region and download it again when
+  its map file is missing or damaged
 - Zoom range
 
 Actions:

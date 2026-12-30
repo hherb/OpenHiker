@@ -206,7 +206,7 @@ struct MacRegionsListView: View {
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
 
-            if let note = region.missingTilesNote {
+            if let note = storage.completionProblems[region.id] ?? region.missingTilesNote {
                 Label(note, systemImage: "exclamationmark.triangle")
                     .font(.caption2)
                     .foregroundStyle(.orange)
