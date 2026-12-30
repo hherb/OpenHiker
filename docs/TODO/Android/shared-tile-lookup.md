@@ -77,6 +77,8 @@ looked at while choosing the region.
   the progress says so. A pause of more than a minute, or one that keeps coming back, ends the requests; the
   region keeps the tiles it has. The user is told why tiles are missing and what to do
   (`tileFailure`).
+- Done since (#145): a server that fails 36 tiles in a row, with none delivered in between, is not asked for
+  the rest (`collectTiles`). Open: an expired cached copy hides the server's failure (#151).
 - Done since: missing tiles are fetched later in the background
   (`docs/TODO/Android/incomplete-region-completion.md`).
 - Done since (#123): the region list is read on first use, by the tile lookup too, so the first tile

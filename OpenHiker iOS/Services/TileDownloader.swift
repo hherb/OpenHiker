@@ -194,10 +194,9 @@ actor TileDownloader {
         }
     }
 
-    /// Minimum interval in nanoseconds between network requests to avoid overloading
-    /// tile servers. At 50ms spacing, this allows ~20 tiles/sec sustained throughput.
+    /// Minimum interval between network requests to avoid overloading tile servers.
     /// Cache hits bypass this throttle entirely.
-    private static let minRequestIntervalNs: UInt64 = 50_000_000
+    private let minRequestInterval: Duration
 
     /// How many attempts a tile gets before it is given up, the first included.
     private static let maxTileAttempts = 4
@@ -208,6 +207,11 @@ actor TileDownloader {
     /// Longest wait before a tile's next attempt, in seconds. A tile that needs a longer one
     /// is given up.
     private static let maxRetryWait: TimeInterval = 60
+
+    /// How many tiles in a row may be given up, with none delivered in between, before the
+    /// server is not asked for any more (#145). Twice the number of requests in flight, the
+    /// same number as Android's `MAX_GIVEN_UP_IN_A_ROW`.
+    private static let maxGivenUpInARow = 36
 
     /// How many tiles of a batch must get no answer before the network counts as gone. One
     /// tile alone may be that tile's trouble, such as a tile the server is too slow to draw.
@@ -250,7 +254,7 @@ actor TileDownloader {
     /// The instant at which the next network request is allowed to fire.
     ///
     /// Used as a reservation cursor for per-request rate limiting: each caller
-    /// advances it by ``minRequestIntervalNs`` *before* suspending, so concurrent
+    /// advances it by ``minRequestInterval`` *before* suspending, so concurrent
     /// callers stagger onto distinct slots rather than all reading a stale value.
     private var nextRequestSlot: ContinuousClock.Instant = .now
 
@@ -289,12 +293,15 @@ actor TileDownloader {
     ///   - documentsDirectory: The folder that holds the `regions` folder.
     ///   - cachesDirectory: The folder that holds the `TileCache` and the `RegionCompletion`
     ///     folder.
+    ///   - minRequestInterval: Minimum interval between network requests. At the default 50 ms,
+    ///     about 20 tiles arrive per second.
     ///   - sleep: Waits the given number of seconds before a tile is asked for again.
     ///   - now: The clock that a pause the server asked for is measured with.
     init(
         configuration: URLSessionConfiguration = TileDownloader.makeSessionConfiguration(),
         documentsDirectory: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!,
         cachesDirectory: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!,
+        minRequestInterval: Duration = .milliseconds(50),
         sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) {
@@ -302,6 +309,7 @@ actor TileDownloader {
         self.documentsDirectory = documentsDirectory
         self.cacheDirectory = cachesDirectory.appendingPathComponent("TileCache", isDirectory: true)
         self.completionDirectory = cachesDirectory.appendingPathComponent("RegionCompletion", isDirectory: true)
+        self.minRequestInterval = minRequestInterval
         self.sleep = sleep
         self.now = now
     }
@@ -456,8 +464,9 @@ actor TileDownloader {
     /// that is stored.
     ///
     /// A tile the server does not deliver is left out of the file and counted. When the
-    /// server wants no more requests (see ``fetchTile(from:for:)``), or the network is gone
-    /// (see ``addTiles(_:from:to:for:)``), only cached tiles are added from then on.
+    /// server wants no more requests (see ``fetchTile(from:for:)``), fails tile after tile, or
+    /// the network is gone (see ``addTiles(_:from:to:for:)``), only cached tiles are added from
+    /// then on.
     ///
     /// The download fails if it gets no tile at all. A download that fails or is cancelled
     /// deletes its file; the tiles it fetched stay in the cache, so the next download does not
@@ -549,7 +558,11 @@ actor TileDownloader {
         source.close()
 
         let tiles = Self.allTiles(of: region.boundingBox, zoomLevels: region.zoomLevels)
-        let missing = tiles.filter { !storedTiles.contains($0) }
+        // In random order: a block of tiles the server always fails for ends the attempt early,
+        // and must not keep the tiles after it from ever being asked for.
+        // shortcut: addTiles still goes zoom level by zoom level, so such a block can keep higher
+        // levels waiting; mix the levels if that is seen.
+        let missing = tiles.filter { !storedTiles.contains($0) }.shuffled()
         let download = RegionDownload(
             regionId: region.id, totalTiles: tiles.count, zoom: region.zoomLevels.lowerBound, progress: { _ in }
         )
@@ -589,7 +602,8 @@ actor TileDownloader {
     ///
     /// The network counts as gone when no request of a batch got an answer, and either
     /// ``outageTileCount`` tiles got none or one waited in vain for a connection. The server
-    /// is then not asked for any more tiles.
+    /// is then not asked for any more tiles. Neither is one that answers but fails
+    /// ``maxGivenUpInARow`` tiles in a row.
     ///
     /// - Parameters:
     ///   - tiles: The tiles to add.
@@ -636,13 +650,22 @@ actor TileDownloader {
                         case .refused(let failure):
                             serverAnswered = true
                             download.failures[failure, default: 0] += 1
+                            // A refused tile costs one request and says nothing about the others
+                            if failure.mayChange { download.givenUpInARow += 1 }
+                            if download.finalFailure == nil,
+                               download.givenUpInARow >= Self.maxGivenUpInARow {
+                                download.finalFailure = failure
+                            }
                         case .noAnswer(let error, let waited):
                             download.failures[Self.failure(status: nil, retryAfter: nil), default: 0] += 1
                             unansweredTiles += 1
                             networkError = error
                             if waited { waitedForConnection = true }
                         case .tile(let data, let fromCache):
-                            if !fromCache { serverAnswered = true }
+                            if !fromCache {
+                                serverAnswered = true
+                                download.givenUpInARow = 0
+                            }
                             try tileStore.insertTile(tile, data: data)
                             download.storedTiles += 1
                             tilesSinceCommit += 1
@@ -691,10 +714,9 @@ actor TileDownloader {
         // concurrent callers claim N distinct, staggered slots. If we instead
         // recorded the timestamp *after* sleeping, suspended callers would all read
         // the same stale value and fire as a burst, defeating the throttle.
-        let minInterval = Duration.nanoseconds(Self.minRequestIntervalNs)
         let now: ContinuousClock.Instant = .now
         let slot = max(now, nextRequestSlot)
-        nextRequestSlot = slot + minInterval
+        nextRequestSlot = slot + minRequestInterval
 
         let waitUntilSlot = now.duration(to: slot)
         if waitUntilSlot > .zero {
@@ -746,6 +768,9 @@ actor TileDownloader {
         var currentZoom: Int
         /// How many tiles the server has delivered so far.
         var deliveredTiles = 0
+        /// How many tiles the server answered for but did not deliver since the last one it did.
+        /// Tiles it refused for good do not count.
+        var givenUpInARow = 0
         /// When the pause the server asked for ends, or `nil` if it never asked for one.
         var pauseEnd: ContinuousClock.Instant?
         /// Why the server is not asked for tiles any more, or `nil` while it is.

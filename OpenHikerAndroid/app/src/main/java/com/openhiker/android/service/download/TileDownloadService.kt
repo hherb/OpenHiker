@@ -116,7 +116,8 @@ internal data class TileCollection(
  * device, so there is no rate limit. Pass 2 fetches the rest with [fetchTile], several
  * at a time and rate limited (see [mapConcurrently]). A tile that neither pass delivers
  * is left out of the region and counted. When the server wants no more requests
- * ([TileFetch.Missing.endsDownload]), all tiles still to be fetched are left out.
+ * ([TileFetch.Missing.endsDownload]), or fails [MAX_GIVEN_UP_IN_A_ROW] tiles in a row,
+ * all tiles still to be fetched are left out.
  *
  * @param tiles Every tile of the region.
  * @param localTile Returns a tile without using the network, or null if the device
@@ -167,13 +168,21 @@ internal suspend fun collectTiles(
     // Pass 2: the rest, fetched from the server in parallel and rate limited.
     val failures = mutableMapOf<TileFailure, Int>()
     var finalFailure: TileFailure? = null
+    var givenUpInARow = 0
     mapConcurrently(missing, maxInFlight, startIntervalMs, fetchTile)
         .takeWhile { (tile, result) ->
             when (result) {
-                is TileFetch.Tile -> add(tile, result.data)
+                is TileFetch.Tile -> {
+                    givenUpInARow = 0
+                    add(tile, result.data)
+                }
                 is TileFetch.Missing -> {
                     failures.merge(result.failure, 1, Int::plus)
-                    if (result.endsDownload) finalFailure = result.failure
+                    // A refused tile costs one request and says nothing about the others
+                    if (result.failure.mayChange) givenUpInARow++
+                    if (result.endsDownload || givenUpInARow >= MAX_GIVEN_UP_IN_A_ROW) {
+                        finalFailure = result.failure
+                    }
                 }
             }
             finalFailure == null
@@ -224,6 +233,14 @@ private const val INITIAL_BACKOFF_MS = 2000L
  * one is given up.
  */
 private const val MAX_RETRY_WAIT_MS = 60_000L
+
+/**
+ * How many tiles in a row may be given up, with none delivered in between, before the
+ * server is not asked for any more (#145). Twice the number of requests in flight, so the
+ * server failed for all of them two times over, which takes about half a minute if it
+ * answers at once. Same number as Apple's `TileDownloader.maxGivenUpInARow`.
+ */
+private const val MAX_GIVEN_UP_IN_A_ROW = 36
 
 /** HTTP 408 Request Timeout: the server gave up waiting for the request; it may be sent again. */
 private const val HTTP_REQUEST_TIMEOUT = 408
@@ -380,7 +397,7 @@ internal suspend fun fetchTileWithRetry(
     gate: TileServerGate
 ): TileFetch {
     // shortcut: a tile whose expired copy the client answers with hides the server's
-    // wait; pass the status on from LocalTileInterceptor if that is seen.
+    // wait; pass the status on from LocalTileInterceptor if that is seen (#151).
     val deliveredBefore = gate.tilesDelivered
     var attempt = 0
     while (true) {
@@ -458,6 +475,7 @@ private suspend fun executeAsync(call: Call): Response =
  *   every 50ms to respect OSM policy (see [TileServerGate])
  * - Server pauses: when the server asks for a wait, all tiles wait; one of more than a
  *   minute, or one that keeps coming back, ends the fetching (see [fetchTileWithRetry])
+ * - Failing server: many tiles given up in a row end the fetching too (see [collectTiles])
  * - Batch processing: Writes to the database every [TILES_PER_BATCH] tiles, each
  *   batch in one transaction that never spans a suspension
  * - Retry: up to four attempts, waiting 2s, 4s and 8s between them or as long as
@@ -746,7 +764,9 @@ class TileDownloadService @Inject constructor(
                 regionRepository.updateTiles(region.id, storedTiles.size, pendingTiles = 0)
                 return true
             }
-            val missingTiles = region.allTiles() - storedTiles
+            // In random order: a block of tiles the server always fails for ends the attempt
+            // early, and must not keep the tiles after it from ever being asked for
+            val missingTiles = (region.allTiles() - storedTiles).shuffled()
             if (missingTiles.isEmpty()) {
                 regionRepository.updateTiles(region.id, storedTiles.size, pendingTiles = 0)
                 return true

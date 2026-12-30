@@ -122,6 +122,46 @@ class CollectTilesTest {
         assertTrue("${fetched.size} tiles asked for", fetched.size <= 60 - localTiles.size + 4)
     }
 
+    // --- a server that only fails (#145) ---
+
+    @Test
+    fun `a server that fails tile after tile is not asked for the rest`() = runTest {
+        val result = collect { tile ->
+            fetched += tile
+            TileFetch.Missing(busy)
+        }
+        assertEquals(TileCollection(stored = 3, failed = 148, pending = 148, failure = busy), result)
+        assertTrue("${fetched.size} tiles asked for", fetched.size in 36..40)
+    }
+
+    @Test
+    fun `a server that delivers a tile now and then is asked for all`() = runTest {
+        val result = collect { tile ->
+            fetched += tile
+            if (tile.x % 36 == 0) fetchedTile else TileFetch.Missing(busy)
+        }
+        assertEquals(148, fetched.size)
+        assertEquals(3 + 4, result.stored)
+    }
+
+    @Test
+    fun `tiles the server refuses for good do not end the fetching`() = runTest {
+        collect { tile ->
+            fetched += tile
+            TileFetch.Missing(refused)
+        }
+        assertEquals(148, fetched.size)
+    }
+
+    @Test
+    fun `a refused tile does not show that the server works`() = runTest {
+        collect { tile ->
+            fetched += tile
+            TileFetch.Missing(if (tile.x % 2 == 0) refused else busy)
+        }
+        assertTrue("${fetched.size} tiles asked for", fetched.size <= 2 * 36 + 4)
+    }
+
     @Test
     fun `nothing is fetched or written after the download is cancelled`() = runTest {
         val job = launch {
