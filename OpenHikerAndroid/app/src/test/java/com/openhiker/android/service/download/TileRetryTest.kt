@@ -36,6 +36,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -328,9 +329,17 @@ class TileRetryTest {
     fun `a pause of more than a minute ends the download`() = runTest {
         val gate = gate()
         val result = ask(status(429).setHeader("Retry-After", "3600"), gate = gate)
-        val reason = "The map server asked for a pause. Try again in about 60 min."
-        assertEquals(TileFetch.Missing(reason, endsDownload = true), result)
+        assertEquals(TileFetch.Missing(tileFailure(429, 3_600_000), endsDownload = true), result)
+        assertTrue("the next attempt must wait too", gate.isPaused)
         assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `a pause without a time still leaves the server alone`() = runTest {
+        val gate = gate()
+        val busy = status(429)
+        assertTrue((ask(busy, busy, busy, busy, gate = gate) as TileFetch.Missing).endsDownload)
+        assertTrue(gate.isPaused)
     }
 
     @Test
@@ -347,7 +356,7 @@ class TileRetryTest {
         gate = gate(onPause = { gate.tileArrived() })
         val result = ask(status(429), status(429), status(429), status(429), gate = gate)
         assertEquals(
-            TileFetch.Missing("The map server asked for a pause. Try again later.", endsDownload = false),
+            TileFetch.Missing(tileFailure(429, null), endsDownload = false),
             result
         )
     }
@@ -357,33 +366,54 @@ class TileRetryTest {
         assertEquals(false, (ask(status(404)) as TileFetch.Missing).endsDownload)
     }
 
-    // --- tileFailureReason ---
+    // --- tileFailure ---
 
     @Test
     fun `the reason says what went wrong and what to do`() {
         val pause = "The map server asked for a pause."
-        assertEquals("$pause Try again in about 1 min.", tileFailureReason(429, 1_000))
-        assertEquals("$pause Try again in about 2 min.", tileFailureReason(503, 61_000))
-        assertEquals("$pause Try again later.", tileFailureReason(429, null))
-        assertEquals("$pause Try again later.", tileFailureReason(429, 0))
-        assertEquals("$pause Try again later.", tileFailureReason(429, Long.MAX_VALUE))
+        assertEquals("$pause Try again in about 1 min.", tileFailure(429, 1_000).text)
+        assertEquals("$pause Try again in about 2 min.", tileFailure(503, 61_000).text)
+        assertEquals("$pause Try again later.", tileFailure(429, null).text)
+        assertEquals("$pause Try again later.", tileFailure(429, 0).text)
+        assertEquals("$pause Try again later.", tileFailure(429, Long.MAX_VALUE).text)
         assertEquals(
             "The map server could not be reached. Check the internet connection and try again.",
-            tileFailureReason(null, null)
+            tileFailure(null, null).text
         )
         assertEquals(
             "The map server has a problem (HTTP 503). Try again later.",
-            tileFailureReason(503, null)
+            tileFailure(503, null).text
         )
         assertEquals(
             "The map server did not send a map image. Try again later.",
-            tileFailureReason(200, null)
+            tileFailure(200, null).text
         )
         assertEquals(
             "The map server does not provide them (HTTP 404). Choose a lower maximum zoom or " +
                 "another map source.",
-            tileFailureReason(404, 1_000)
+            tileFailure(404, 1_000).text
         )
+    }
+
+    @Test
+    fun `the user is told which missing tiles the app keeps trying to get`() {
+        val refused = tileFailure(404, null)
+        assertEquals(refused.text, missingTilesReason(refused, failed = 3, pending = 0))
+        assertEquals(
+            "${refused.cause} OpenHiker keeps trying to get 1 of them in the background.",
+            missingTilesReason(refused, failed = 3, pending = 1)
+        )
+        val busy = tileFailure(503, null)
+        assertEquals(
+            "${busy.cause} OpenHiker keeps trying to get them in the background.",
+            missingTilesReason(busy, failed = 3, pending = 3)
+        )
+    }
+
+    @Test
+    fun `only a refused tile is not worth another try`() {
+        listOf(null, 200, 408, 429, 503).forEach { assertTrue("$it", tileFailure(it, null).mayChange) }
+        listOf(403, 404).forEach { assertFalse("$it", tileFailure(it, null).mayChange) }
     }
 
     @Test

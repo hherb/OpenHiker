@@ -89,6 +89,45 @@ class RegionRepositoryTest {
     }
 
     @Test
+    fun `updateTiles changes only the tile counts of a listed region`() = runTest {
+        repository().apply { save(regionA); save(regionB); rename("region-a", "Tyrol") }
+
+        repository().updateTiles("region-a", tileCount = 1600, pendingTiles = 7)
+        repository().updateTiles("deleted meanwhile", tileCount = 1, pendingTiles = 0)
+
+        assertEquals(
+            listOf(regionA.copy(name = "Tyrol", tileCount = 1600, pendingTiles = 7), regionB),
+            repository().also { it.loadAll() }.regions.value
+        )
+    }
+
+    @Test
+    fun `updateTiles replaces the tile file of a listed region only`() = runTest {
+        val repo = repository().apply { save(regionA) }
+        val newFile = File(repo.regionsDirectory, "copy")
+
+        newFile.writeText("more tiles")
+        repo.updateTiles("region-a", tileCount = 1600, pendingTiles = 7, newFile = newFile)
+        assertEquals("more tiles", File(repo.mbtilesPath("region-a")).readText())
+        assertFalse(newFile.exists())
+
+        newFile.writeText("tiles nobody needs")
+        repo.updateTiles("deleted meanwhile", tileCount = 1, pendingTiles = 0, newFile = newFile)
+        assertFalse(File(repo.mbtilesPath("deleted meanwhile")).exists())
+    }
+
+    @Test
+    fun `a tile file that cannot be replaced leaves the counts as they are`() = runTest {
+        val repo = repository().apply { save(regionA) }
+        val missing = File(repo.regionsDirectory, "missing")
+
+        val error = runCatching { repo.updateTiles("region-a", 1600, 7, newFile = missing) }.exceptionOrNull()
+
+        assertTrue("$error", error is IOException)
+        assertEquals(listOf(regionA), repo.regions.value)
+    }
+
+    @Test
     fun `an unreadable list is reported and never written over`() = runTest {
         metadataFile.writeText("[{ not json")
         val repo = repository()

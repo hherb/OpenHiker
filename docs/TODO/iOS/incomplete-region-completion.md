@@ -1,0 +1,36 @@
+# Incomplete Regions Complete Themselves — iOS
+
+Status: done 2026-12-29. Android counterpart: `docs/TODO/Android/incomplete-region-completion.md`. macOS uses the
+same code. watchOS downloads no tiles; it receives the completed region from the iPhone.
+
+## What was built
+
+- `Region.pendingTiles` counts the missing tiles that are worth another try: all but those the server refused for
+  good. It is nil for a region of an older version, whose file is then checked once.
+- `RegionCompleter` goes over the incomplete regions when the app comes to the foreground, 15 minutes after an
+  incomplete download, at once when an incomplete region is sent to the watch, and every 15 minutes while tiles
+  are missing. A pause the server asked for is waited out as long as the app is not restarted.
+- `TileDownloader.completeRegion` adds the missing tiles to a copy of the region's file, and
+  `RegionStorage.saveCompletedTiles` puts the copy in its place in one step. So a map, a transfer to the watch or
+  a cancel never meets a half-written file. Apple's SQLite refuses to read a file that was replaced while it was
+  open, so `TileStore.getTile` then opens the new one. The completion gives way to a download the user starts and
+  stops if the region is deleted.
+- A network outage no longer discards a download that has at least one tile.
+- A region with no tile left to get is sent to the watch again. The watch replaces its old copy, and a map that is
+  on screen shows the new tiles. A region the watch asks for is completed too (#141).
+- The region list says how many tiles are missing and whether the app keeps trying while it is open or cannot get
+  them.
+
+## Checked in a simulator (iPhone 17, iOS 27.0), 2026-12-29
+
+With the real OpenTopoMap server: a region with 4 of 18 tiles had all 18 twelve seconds after the app started.
+
+## Left open
+
+- The app completes regions only while it runs. It has no background mode for it (see PR #40), so unlike Android
+  it does nothing while it is closed.
+- Not checked: the second transfer on a real iPhone and watch.
+- Region files made before PR #138 have damaged metadata. Their map source is unknown, so they are not completed.
+- Routing data that could not be built is not tried again, and a download the system kills midway is lost (#147).
+- Tiles the server refused are asked for again as long as others are pending, and a temporary 403 counts as final
+  (#149). A damaged file or a full disk is only logged (#150).

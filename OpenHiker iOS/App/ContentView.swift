@@ -900,6 +900,12 @@ struct RegionRowView: View {
                 Text("Zoom \(region.zoomLevels.lowerBound)-\(region.zoomLevels.upperBound) • \(String(format: "%.1f", region.areaCoveredKm2)) km²")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
+
+                if let note = region.missingTilesNote {
+                    Label(note, systemImage: "exclamationmark.triangle")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                }
             }
 
             if let status = transferStatus {

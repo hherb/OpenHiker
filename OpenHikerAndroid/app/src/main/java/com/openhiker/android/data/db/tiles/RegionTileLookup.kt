@@ -74,8 +74,9 @@ fun openRegionStore(mbtilesPath: String): OpenRegion? {
  * tile server, the downloaded regions of the same server are asked for it.
  *
  * Region files are opened on first use and kept open. Each lookup compares the
- * current region list with the one seen last, so a newly downloaded region is used
- * and a deleted one is closed without anyone having to notify this class.
+ * current region list with the one seen last, so a newly downloaded region is used, a
+ * deleted one is closed, and one whose file was replaced by a more complete one is opened
+ * again, without anyone having to notify this class.
  *
  * shortcut: a deleted region's file is closed at the next lookup, so its storage is
  * freed only then (or when the app ends); close it from the delete if that matters.
@@ -112,7 +113,7 @@ class RegionTileLookup(
     fun tile(serverId: String, tile: TileCoordinate): ByteArray? {
         val current = regions()
         if (current != seenRegions) {
-            forgetRegionsNotIn(current)
+            forgetRegionsChangedIn(current)
             seenRegions = current
         }
 
@@ -136,15 +137,16 @@ class RegionTileLookup(
     }
 
     /**
-     * Closes the regions that are no longer listed and forgets failed ones, so a
-     * region that could not be opened or read is tried again after the list changes.
+     * Closes the regions that are no longer listed as they were seen last, and forgets
+     * failed ones. A region that got more tiles has a new file and new tile counts. A region
+     * that could not be opened or read is tried again after the list changes.
      */
-    private fun forgetRegionsNotIn(current: List<RegionMetadata>) {
-        val currentIds = current.map { it.id }.toSet()
+    private fun forgetRegionsChangedIn(current: List<RegionMetadata>) {
+        val unchangedIds = current.intersect(seenRegions.toSet()).map { it.id }.toSet()
         val iterator = opened.entries.iterator()
         while (iterator.hasNext()) {
             val (id, store) = iterator.next()
-            if (store == null || id !in currentIds) {
+            if (store == null || id !in unchangedIds) {
                 store?.close?.invoke()
                 iterator.remove()
             }

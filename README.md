@@ -319,6 +319,7 @@ OpenHiker/
 │   │   └── SidebarView.swift            # iPad sidebar sections
 │   └── Services/
 │       ├── TileDownloader.swift         # Actor-based tile fetcher with subdomain rotation
+│       ├── RegionCompleter.swift        # Fetches the missing tiles of incomplete regions
 │       ├── WatchTransferManager.swift   # WatchConnectivity file sender
 │       ├── RegionStorage.swift          # Downloaded region management
 │       ├── iOSLocationManager.swift     # iPhone GPS tracking

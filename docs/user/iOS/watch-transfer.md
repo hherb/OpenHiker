@@ -58,6 +58,9 @@ When you send a region, the following data is included:
 - **Routing database** (if the region includes routing data)
 - **Region metadata** (name, bounds, zoom levels)
 
+If map tiles were missing, OpenHiker sends the region again by itself once it has them, and the watch replaces
+its copy.
+
 Waypoints and routes sync separately via the WatchConnectivity framework.
 
 ## Transfer Tips

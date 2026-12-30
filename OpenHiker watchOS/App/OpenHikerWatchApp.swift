@@ -682,7 +682,8 @@ extension WatchConnectivityReceiver: WCSessionDelegate {
             try saveRegionMetadata(regionMetadata)
 
             DispatchQueue.main.async {
-                self.availableRegions.append(regionMetadata)
+                // The phone sends a region again once it has the tiles that were missing
+                Self.replaceOrAppend(regionMetadata, in: &self.availableRegions)
                 self.lastReceivedRegion = name
                 // Clear tile request pending state if this was a requested download
                 self.isTileRequestPending = false
@@ -859,15 +860,26 @@ extension WatchConnectivityReceiver: WCSessionDelegate {
 
     /// Persists a ``RegionMetadata`` object to the JSON metadata file.
     ///
-    /// If a region with the same ID already exists, it is replaced. The full
-    /// metadata array is then re-encoded and written to disk.
+    /// If a region with the same ID already exists, it is replaced and keeps its place: the
+    /// map opens the first region. The full metadata array is then re-encoded and written to
+    /// disk.
     ///
     /// - Parameter metadata: The ``RegionMetadata`` to save.
     /// - Throws: As ``updateRegionList(_:)``.
     private func saveRegionMetadata(_ metadata: RegionMetadata) throws {
-        try updateRegionList { all in
-            all.removeAll { $0.id == metadata.id }
-            all.append(metadata)
+        try updateRegionList { Self.replaceOrAppend(metadata, in: &$0) }
+    }
+
+    /// Puts a region in the place of the one with the same ID, or at the end if there is none.
+    ///
+    /// - Parameters:
+    ///   - metadata: The region.
+    ///   - regions: The list to change.
+    private static func replaceOrAppend(_ metadata: RegionMetadata, in regions: inout [RegionMetadata]) {
+        if let index = regions.firstIndex(where: { $0.id == metadata.id }) {
+            regions[index] = metadata
+        } else {
+            regions.append(metadata)
         }
     }
 

@@ -98,12 +98,7 @@ final class MapRenderer: ObservableObject {
         loadError = nil
 
         let documentsDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        let mbtilesPath = documentsDir
-            .appendingPathComponent("regions")
-            .appendingPathComponent("\(metadata.id.uuidString).mbtiles")
-            .path
-
-        let store = TileStore(path: mbtilesPath)
+        let store = TileStore(path: Self.tilesPath(of: metadata))
         try store.open()
 
         self.tileStore = store
@@ -129,6 +124,27 @@ final class MapRenderer: ObservableObject {
         }
 
         isLoading = false
+    }
+
+    /// Shows the new file of the region that is on screen. Center and zoom stay as they are.
+    ///
+    /// - Parameter metadata: The ``RegionMetadata`` that came with the new file.
+    /// - Throws: ``TileStoreError`` if the file cannot be opened. The old one is then kept.
+    func reloadTiles(of metadata: RegionMetadata) throws {
+        let store = TileStore(path: Self.tilesPath(of: metadata))
+        try store.open()
+        tileStore?.close()
+        tileStore = store
+        regionMetadata = metadata
+        mapScene?.reloadTiles()
+    }
+
+    /// The path of a region's MBTiles file.
+    private static func tilesPath(of metadata: RegionMetadata) -> String {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("regions")
+            .appendingPathComponent("\(metadata.id.uuidString).mbtiles")
+            .path
     }
 
     /// Unloads the current region and releases the tile store and routing store connections.
@@ -561,6 +577,12 @@ final class MapScene: SKScene {
 
         // Update tile positions
         updateTilePositions(centerTile: centerTile)
+    }
+
+    /// Draws all visible tiles again, for a tile file that has more tiles than before.
+    func reloadTiles() {
+        tilesNode.removeAllChildren()
+        updateVisibleTiles()
     }
 
     /// Returns all valid tiles within a radius of the center tile.

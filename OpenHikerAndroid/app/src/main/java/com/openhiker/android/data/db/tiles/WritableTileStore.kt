@@ -20,10 +20,13 @@ package com.openhiker.android.data.db.tiles
 
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteStatement
+import android.util.Log
 import com.openhiker.core.formats.MbTilesSchema
 import com.openhiker.core.geo.BoundingBox
 import com.openhiker.core.geo.TileCoordinate
 import java.io.Closeable
+
+private const val TAG = "WritableTileStore"
 
 /**
  * Read-write MBTiles database for downloading and storing map tiles.
@@ -92,6 +95,26 @@ class WritableTileStore(private val path: String) : Closeable {
             insertStatement = database.compileStatement(MbTilesSchema.INSERT_TILE)
         } catch (e: Exception) {
             throw TileStoreError.DatabaseError(e.message ?: "Failed to create MBTiles database")
+        }
+    }
+
+    /**
+     * Opens an existing MBTiles file to add tiles to it.
+     *
+     * Unlike [create] it never makes a new file.
+     *
+     * @throws TileStoreError.DatabaseError If the file does not exist or cannot be opened.
+     */
+    fun openExisting() {
+        try {
+            // Android's default handler deletes a database it finds damaged (see TileStore)
+            val database = SQLiteDatabase.openDatabase(path, null, SQLiteDatabase.OPEN_READWRITE) {
+                Log.e(TAG, "Region tile file is damaged: $path")
+            }
+            db = database
+            insertStatement = database.compileStatement(MbTilesSchema.INSERT_TILE)
+        } catch (e: Exception) {
+            throw TileStoreError.DatabaseError(e.message ?: "Failed to open MBTiles database")
         }
     }
 

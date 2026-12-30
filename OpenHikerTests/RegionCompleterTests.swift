@@ -1,0 +1,271 @@
+// Copyright (C) 2024-2026 Dr Horst Herb
+//
+// This file is part of OpenHiker.
+//
+// OpenHiker is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published
+// by the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// OpenHiker is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with OpenHiker. If not, see <https://www.gnu.org/licenses/>.
+
+import XCTest
+@testable import OpenHiker
+
+/// Tests when ``RegionCompleter`` tries to complete which regions, and what it does with the
+/// result. A closure stands in for the downloader; the waits are recorded, not waited out.
+@MainActor
+final class RegionCompleterTests: XCTestCase {
+
+    /// Stands in for the Documents directory; removed in `tearDown`.
+    private var tempDir: URL!
+
+    /// Holds the test's regions.
+    private var storage: RegionStorage!
+
+    /// The waits before the attempts, in seconds.
+    private var waits: [TimeInterval] = []
+
+    /// The time the completer sees. It moves only when the completer waits.
+    private var clock = ContinuousClock.now
+
+    /// The names of the regions the completer tried to complete, in order.
+    private var tried: [String] = []
+
+    /// Whether the waits never end. Otherwise they take no time.
+    private var waitsForEver = false
+
+    /// The names of the regions reported as completed.
+    private var completed: [String] = []
+
+    /// Creates an empty region storage.
+    override func setUp() async throws {
+        tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RegionCompleterTests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        storage = RegionStorage(documentsDirectory: tempDir)
+    }
+
+    /// Removes the test's folder.
+    override func tearDown() async throws {
+        try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    /// Lists a region with a map file. A larger `age` puts it further down the list. Without
+    /// `pending` it is a region of an older version, which counted every tile as downloaded.
+    @discardableResult
+    private func addRegion(_ name: String, pending: Int?, age: TimeInterval = 0) throws -> Region {
+        let area = BoundingBox(north: 47.1, south: 47, east: 11.1, west: 11)
+        let region = Region(
+            name: name,
+            boundingBox: area,
+            zoomLevels: 12...13,
+            createdAt: Date(timeIntervalSince1970: 1_000_000 - age),
+            tileCount: pending == nil ? area.estimateTileCount(zoomLevels: 12...13) : 10,
+            fileSizeBytes: 5,
+            pendingTiles: pending
+        )
+        try storage.saveRegion(region)
+        try Data("tiles".utf8).write(to: storage.mbtilesURL(for: region))
+        return region
+    }
+
+    /// The result of an attempt that leaves `pending` tiles, with a new file for the region.
+    private func result(pending: Int, serverWait: TimeInterval = 0) throws -> RegionTileDownload {
+        let copy = tempDir.appendingPathComponent("\(UUID().uuidString).mbtiles")
+        try Data("more tiles".utf8).write(to: copy)
+        return RegionTileDownload(
+            fileURL: copy, totalTiles: 20, storedTiles: 20 - pending, pendingTiles: pending, failure: nil,
+            serverWait: serverWait
+        )
+    }
+
+    /// A completer whose attempts are answered by `complete`.
+    private func makeCompleter(
+        _ complete: @escaping (Region) async throws -> RegionTileDownload
+    ) -> RegionCompleter {
+        RegionCompleter(
+            storage: storage,
+            complete: { region, _ in
+                self.tried.append(region.name)
+                return try await complete(region)
+            },
+            sleep: {
+                self.waits.append($0)
+                if self.waitsForEver { try await Task.sleep(for: .seconds(3600)) }
+                self.clock += .seconds($0)
+                await Task.yield()
+            },
+            now: { self.clock },
+            onCompleted: { self.completed.append($0.name) }
+        )
+    }
+
+    /// Lets the completer work until `condition` holds; fails the test after half a minute.
+    private func wait(until condition: () -> Bool, line: UInt = #line) async throws {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !condition() {
+            guard ContinuousClock.now < deadline else { return XCTFail("timed out", line: line) }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    /// Each attempt may get some of the tiles; the next one follows after the interval.
+    func testItTriesUntilNoTileIsLeft() async throws {
+        try addRegion("Alps", pending: 9)
+        var left = [4, 0]
+        makeCompleter { _ in try self.result(pending: left.removeFirst()) }.start()
+        try await wait(until: { self.completed == ["Alps"] })
+
+        XCTAssertEqual(tried, ["Alps", "Alps"])
+        XCTAssertEqual(waits, [RegionCompleter.retryInterval])
+        XCTAssertEqual(storage.regions.first?.tileCount, 20)
+        XCTAssertEqual(storage.regions.first?.pendingTiles, 0)
+    }
+
+    /// A region of an older version may lack tiles nobody counted, so its file is checked once.
+    func testOnlyRegionsThatMayLackTilesAreTried() async throws {
+        try addRegion("Complete", pending: 0)
+        try addRegion("Old", pending: nil, age: 1)
+        let lost = try addRegion("Lost file", pending: 5, age: 2)
+        try FileManager.default.removeItem(at: storage.mbtilesURL(for: lost))
+        makeCompleter {
+            RegionTileDownload(
+                fileURL: self.storage.mbtilesURL(for: $0), totalTiles: 10, storedTiles: 10, pendingTiles: 0,
+                failure: nil, serverWait: 0
+            )
+        }.start()
+        try await wait(until: { self.storage.regions.filter { $0.pendingTiles == 0 }.count == 2 })
+
+        XCTAssertEqual(tried, ["Old"])
+        // Nothing was added, so there is nothing to send to the watch
+        XCTAssertEqual(completed, [])
+    }
+
+    /// One region that cannot be completed does not hold up the others.
+    func testAFailureDoesNotStopTheOtherRegions() async throws {
+        try addRegion("Broken", pending: 5)
+        try addRegion("Fine", pending: 5, age: 1)
+        var failures = 1
+        makeCompleter { region in
+            if region.name == "Broken", failures > 0 {
+                failures -= 1
+                throw URLError(.cannotOpenFile)
+            }
+            return try self.result(pending: 0)
+        }.start()
+        try await wait(until: { self.completed.count == 2 })
+        XCTAssertEqual(tried, ["Broken", "Fine", "Broken"])
+    }
+
+    /// A server that asks for an hour is left alone, for the other regions too.
+    func testAServerPauseIsWaitedOut() async throws {
+        try addRegion("First", pending: 5)
+        try addRegion("Second", pending: 5, age: 1)
+        var isFirstAttempt = true
+        let completer = makeCompleter { _ in
+            defer { isFirstAttempt = false }
+            return try self.result(pending: isFirstAttempt ? 5 : 0, serverWait: isFirstAttempt ? 3600 : 0)
+        }
+        completer.start()
+        try await wait(until: { self.completed.count == 2 })
+        XCTAssertEqual(tried, ["First", "First", "Second"])
+        XCTAssertEqual(waits, [3600])
+    }
+
+    /// After a download that left tiles missing, the next attempt waits; opening the app
+    /// starts one at once.
+    func testAnIncompleteDownloadPlansAnAttempt() async throws {
+        try addRegion("Alps", pending: 5)
+        waitsForEver = true
+        let completer = makeCompleter { _ in try self.result(pending: 0) }
+        completer.downloadEnded(try result(pending: 0))
+        completer.downloadEnded(try result(pending: 5))
+        try await wait(until: { !self.waits.isEmpty })
+        XCTAssertEqual(waits, [RegionCompleter.retryInterval])
+        XCTAssertEqual(tried, [])
+
+        completer.start()
+        try await wait(until: { self.completed == ["Alps"] })
+        XCTAssertEqual(waits, [RegionCompleter.retryInterval])
+        XCTAssertEqual(tried, ["Alps"])
+    }
+
+    /// A pause the server asked for during a download lasts, also if the app is opened meanwhile.
+    func testOpeningTheAppDoesNotEndTheServersPause() async throws {
+        try addRegion("Alps", pending: 5)
+        waitsForEver = true
+        let completer = makeCompleter { _ in try self.result(pending: 0) }
+        completer.downloadEnded(try result(pending: 5, serverWait: 3600))
+        try await wait(until: { self.waits.count == 1 })
+        completer.start()
+        try await wait(until: { self.waits.count == 2 })
+        XCTAssertEqual(waits, [3600, 3600])
+        XCTAssertEqual(tried, [])
+    }
+
+    /// A download that got no tile because of a pause leaves no region, but the pause counts.
+    func testTheServersPauseCountsAfterAFailedDownload() async throws {
+        try addRegion("Alps", pending: 5)
+        waitsForEver = true
+        let completer = makeCompleter { _ in try self.result(pending: 0) }
+        completer.downloadFailed(URLError(.timedOut))
+        completer.downloadFailed(TileDownloadError.noTiles(total: 4, reason: "", serverWait: 3600))
+        completer.start()
+        try await wait(until: { !self.waits.isEmpty })
+        XCTAssertEqual(waits, [3600])
+        XCTAssertEqual(tried, [])
+    }
+
+    /// If the new file was put in place but could not be recorded, the next attempt finds
+    /// nothing to add. The watch still needs the file.
+    func testARegionWhoseLastTilesWereNotRecordedIsReported() async throws {
+        try addRegion("Alps", pending: 5)
+        makeCompleter {
+            RegionTileDownload(
+                fileURL: self.storage.mbtilesURL(for: $0), totalTiles: 10, storedTiles: 10, pendingTiles: 0,
+                failure: nil, serverWait: 0
+            )
+        }.start()
+        try await wait(until: { self.completed == ["Alps"] })
+        XCTAssertEqual(storage.regions.first?.pendingTiles, 0)
+    }
+
+    /// Opening the app during an attempt does not start a second one.
+    func testARunningAttemptIsLeftAlone() async throws {
+        try addRegion("Alps", pending: 5)
+        var goOn: CheckedContinuation<Void, Never>?
+        let completer = makeCompleter { _ in
+            await withCheckedContinuation { goOn = $0 }
+            return try self.result(pending: 0)
+        }
+        completer.start()
+        try await wait(until: { goOn != nil })
+        completer.start()
+        goOn?.resume()
+        try await wait(until: { self.completed == ["Alps"] })
+        XCTAssertEqual(tried, ["Alps"])
+    }
+
+    /// A region deleted during an attempt is neither listed again nor sent to the watch.
+    func testARegionDeletedMeanwhileStaysDeleted() async throws {
+        let region = try addRegion("Alps", pending: 5)
+        var isDone = false
+        makeCompleter { _ in
+            defer { isDone = true }
+            try self.storage.deleteRegion(region)
+            return try self.result(pending: 0)
+        }.start()
+        try await wait(until: { isDone })
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(storage.regions, [])
+        XCTAssertEqual(completed, [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: storage.mbtilesURL(for: region).path))
+    }
+}

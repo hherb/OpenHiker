@@ -341,6 +341,14 @@ private fun RegionCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+
+            item.metadata.missingTilesNote?.let { note ->
+                Text(
+                    text = note,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
         }
     }
 }

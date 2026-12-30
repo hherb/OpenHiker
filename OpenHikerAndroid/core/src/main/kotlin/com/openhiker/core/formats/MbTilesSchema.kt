@@ -138,6 +138,15 @@ object MbTilesSchema {
         WHERE $COL_ZOOM_LEVEL = ? AND $COL_TILE_COLUMN = ? AND $COL_TILE_ROW = ?
     """
 
+    /**
+     * SQL to list the coordinates of all stored tiles, without their data. A tile without
+     * image data counts as missing: older versions of the app stored empty answers.
+     */
+    const val QUERY_TILE_COORDINATES = """
+        SELECT $COL_ZOOM_LEVEL, $COL_TILE_COLUMN, $COL_TILE_ROW FROM $TABLE_TILES
+        WHERE length($COL_TILE_DATA) > 0
+    """
+
     /** SQL to insert or replace a tile. */
     const val INSERT_TILE = """
         INSERT OR REPLACE INTO $TABLE_TILES

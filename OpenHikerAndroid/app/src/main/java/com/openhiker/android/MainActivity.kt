@@ -24,6 +24,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
+import com.openhiker.android.service.download.RegionCompletionWorker
 import com.openhiker.android.ui.navigation.AppNavigation
 import com.openhiker.android.ui.theme.OpenHikerTheme
 import dagger.hilt.android.AndroidEntryPoint
@@ -52,5 +53,11 @@ class MainActivity : ComponentActivity() {
                 AppNavigation(windowSizeClass = windowSizeClass)
             }
         }
+    }
+
+    /** Tries at once to complete regions with missing tiles when the user opens the app. */
+    override fun onStart() {
+        super.onStart()
+        RegionCompletionWorker.runNow(this)
     }
 }

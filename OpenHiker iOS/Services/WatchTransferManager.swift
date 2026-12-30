@@ -151,6 +151,9 @@ final class WatchConnectivityManager: NSObject, ObservableObject {
     /// 2. The routing graph database (if the region has routing data)
     /// 3. All ``PlannedRoute`` objects whose `regionId` matches this region
     ///
+    /// If the region lacks tiles, ``RegionCompleter`` tries to get them at once and sends the
+    /// region again when it has them.
+    ///
     /// - Parameters:
     ///   - region: The ``Region`` to transfer.
     ///   - storage: The ``RegionStorage`` instance to read files from.
@@ -163,6 +166,11 @@ final class WatchConnectivityManager: NSObject, ObservableObject {
 
         let metadata = storage.metadata(for: region)
         transferMBTilesFile(at: mbtilesURL, metadata: metadata)
+
+        // Get the missing tiles now; the complete region is then sent again (#141)
+        if region.tilesToFetch > 0 {
+            Task { await RegionCompleter.shared.start() }
+        }
 
         // Transfer the routing database if the region has routing data
         if region.hasRoutingData {
@@ -650,8 +658,8 @@ extension WatchConnectivityManager: WCSessionDelegate {
     /// A download that fails, or whose region cannot be added to the region list, is
     /// logged and leaves no file behind (#140), and the tiles a finished download could
     /// not get are logged too; the watch is not told (#82). A region with missing tiles is
-    /// still saved and sent, and later requests inside its area get that region again
-    /// (#141).
+    /// still saved and sent. ``RegionCompleter`` gets the missing tiles and then sends the
+    /// region again.
     ///
     /// - Parameter message: The message dictionary containing `lat`, `lon`, and `radiusKm`.
     private func handleTileRequest(_ message: [String: Any]) {
@@ -709,12 +717,9 @@ extension WatchConnectivityManager: WCSessionDelegate {
                     print("Watch tile request: \(progress.downloadedTiles)/\(progress.totalTiles) tiles")
                 }
 
-                let region = storage.createRegion(
-                    from: request,
-                    mbtilesURL: download.fileURL,
-                    tileCount: download.storedTiles
-                )
+                let region = storage.createRegion(from: request, download: download)
                 try storage.saveDownloadedRegion(region)
+                await RegionCompleter.shared.downloadEnded(download)
 
                 // Transfer tiles immediately so the watch gets a usable map ASAP
                 let metadata = storage.metadata(for: region)
@@ -730,6 +735,7 @@ extension WatchConnectivityManager: WCSessionDelegate {
                     )
                 }
             } catch {
+                await RegionCompleter.shared.downloadFailed(error)
                 print("Watch tile request failed: \(error.localizedDescription)")
             }
         }

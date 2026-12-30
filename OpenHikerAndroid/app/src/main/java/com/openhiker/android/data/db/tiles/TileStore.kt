@@ -48,7 +48,10 @@ sealed class TileStoreError(message: String) : Exception(message) {
  * @property maxZoom Maximum available zoom level.
  * @property bounds Geographic extent, or null if not specified.
  * @property center Default view centre, or null if not specified.
- * @property tileServerId Id of the tile server the tiles came from (see [TileServer.id]).
+ * @property tileServerId Id of the tile server the tiles came from (see [TileServer.id]). A
+ *   guess if the file does not name it.
+ * @property recordedTileServerId The id the file itself names, or null if it names none, as
+ *   files from before 2026-12-24 do.
  */
 data class MbTilesMetadata(
     val name: String? = null,
@@ -57,7 +60,8 @@ data class MbTilesMetadata(
     val maxZoom: Int = 22,
     val bounds: BoundingBox? = null,
     val center: Triple<Double, Double, Int>? = null, // lat, lon, zoom
-    val tileServerId: String = TileServer.OPEN_TOPO_MAP.id
+    val tileServerId: String = TileServer.OPEN_TOPO_MAP.id,
+    val recordedTileServerId: String? = null
 )
 
 /**
@@ -163,6 +167,26 @@ class TileStore(private val path: String) : Closeable {
     }
 
     /**
+     * Lists the coordinates of all tiles in the database that have image data.
+     *
+     * @return The tile coordinates (slippy map convention).
+     * @throws TileStoreError.DatabaseNotOpen If the database is not open.
+     */
+    fun storedTiles(): Set<TileCoordinate> {
+        val database = db ?: throw TileStoreError.DatabaseNotOpen()
+        return database.rawQuery(MbTilesSchema.QUERY_TILE_COORDINATES, null).use {
+            buildSet {
+                while (it.moveToNext()) {
+                    val zoom = it.getInt(0)
+                    // tmsY turns a row into a TMS row and back
+                    val row = TileCoordinate(x = it.getInt(1), y = it.getInt(2), z = zoom).tmsY
+                    add(TileCoordinate(x = it.getInt(1), y = row, z = zoom))
+                }
+            }
+        }
+    }
+
+    /**
      * Closes the database connection.
      *
      * Safe to call multiple times. After closing, no tile queries can be made
@@ -227,7 +251,8 @@ class TileStore(private val path: String) : Closeable {
             tileServerId = TileServer.idFromMetadata(
                 tileServerId = metadataMap[MbTilesSchema.META_KEY_TILE_SERVER],
                 attribution = metadataMap[MbTilesSchema.META_KEY_ATTRIBUTION]
-            )
+            ),
+            recordedTileServerId = metadataMap[MbTilesSchema.META_KEY_TILE_SERVER]
         )
     }
 }

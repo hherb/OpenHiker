@@ -335,6 +335,84 @@ final class RegionStorageTests: XCTestCase {
         XCTAssertEqual(RegionStorage(documentsDirectory: tempDir).regions.map(\.id), [renamed.id])
     }
 
+    /// What the downloader returns for a region that now has 12 tiles and misses 3.
+    private func completion(at file: URL) -> RegionTileDownload {
+        RegionTileDownload(
+            fileURL: file, totalTiles: 15, storedTiles: 12, pendingTiles: 3, failure: nil, serverWait: 0
+        )
+    }
+
+    /// The completed file takes the place of the old one. A rename made meanwhile stays.
+    func testCompletedTilesReplaceTheFileAndChangeOnlyTheCounts() throws {
+        let storage = RegionStorage(documentsDirectory: tempDir)
+        let listed = region("Before")
+        try storage.saveRegion(listed)
+        let file = try makeMBTiles(for: listed, in: storage)
+        let copy = tempDir.appendingPathComponent("copy.mbtiles")
+        try Data("more tiles".utf8).write(to: copy)
+        try storage.renameRegion(listed, to: "After")
+
+        let saved = try storage.saveCompletedTiles(completion(at: copy), for: listed.id)
+
+        XCTAssertEqual(try Data(contentsOf: file), Data("more tiles".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+        let stored = try XCTUnwrap(RegionStorage(documentsDirectory: tempDir).regions.first)
+        XCTAssertEqual(stored, saved)
+        XCTAssertEqual(stored.name, "After")
+        XCTAssertEqual(stored.tileCount, 12)
+        XCTAssertEqual(stored.tilesToFetch, 3)
+        XCTAssertEqual(stored.fileSizeBytes, 10)
+        XCTAssertEqual(try storage.markRoutingDataBuilt(for: listed.id)?.pendingTiles, 3)
+    }
+
+    /// A region deleted while its tiles were fetched stays deleted.
+    func testCompletedTilesOfADeletedRegionAreDiscarded() throws {
+        let storage = RegionStorage(documentsDirectory: tempDir)
+        let deleted = region("Deleted")
+        let copy = tempDir.appendingPathComponent("copy.mbtiles")
+        try Data("more tiles".utf8).write(to: copy)
+
+        XCTAssertNil(try storage.saveCompletedTiles(completion(at: copy), for: deleted.id))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: storage.mbtilesURL(for: deleted).path))
+    }
+
+    /// A list written before the app kept the number of pending tiles is still readable. The
+    /// number shown is then estimated from the region's size.
+    func testAListWithoutPendingTilesIsReadAndEstimated() throws {
+        let old = region("Old")
+        let data = try JSONEncoder().encode([old])
+        XCTAssertFalse(try XCTUnwrap(String(data: data, encoding: .utf8)).contains("pendingTiles"))
+        let read = try XCTUnwrap(JSONDecoder().decode([Region].self, from: data).first)
+
+        XCTAssertNil(read.pendingTiles)
+        let expected = read.boundingBox.estimateTileCount(zoomLevels: read.zoomLevels)
+        XCTAssertGreaterThan(expected, 10)
+        XCTAssertEqual(read.tilesToFetch, expected - 10)
+    }
+
+    /// The region lists say how many tiles are missing and whether the app tries to get them.
+    /// They say nothing about a region that has them all.
+    func testTheMissingTilesNote() {
+        var listed = region("Listed")
+        let total = listed.boundingBox.estimateTileCount(zoomLevels: listed.zoomLevels)
+        listed.pendingTiles = 0
+        listed.tileCount = total
+        XCTAssertNil(listed.missingTilesNote)
+        listed.tileCount = total - 1
+        XCTAssertEqual(listed.missingTilesNote, "1 map tile is missing and cannot be downloaded.")
+        listed.tileCount = total - 2
+        XCTAssertEqual(listed.missingTilesNote, "2 map tiles are missing and cannot be downloaded.")
+        listed.pendingTiles = 1
+        XCTAssertEqual(
+            listed.missingTilesNote, "1 map tile is missing. OpenHiker keeps trying to get it while it is open."
+        )
+        listed.pendingTiles = 7
+        XCTAssertEqual(
+            listed.missingTilesNote, "7 map tiles are missing. OpenHiker keeps trying to get them while it is open."
+        )
+    }
+
     /// A delete removes the region's map file and routing database, and no other region's.
     func testDeleteRemovesTheRegionAndItsFiles() throws {
         let storage = RegionStorage(documentsDirectory: tempDir)

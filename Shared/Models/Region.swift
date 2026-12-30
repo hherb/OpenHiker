@@ -38,16 +38,41 @@ struct Region: Identifiable, Codable, Sendable, Hashable {
     let zoomLevels: ClosedRange<Int>
     /// Date when the region was downloaded
     let createdAt: Date
-    /// Total number of tiles in this region across all zoom levels
-    let tileCount: Int
+    /// Number of tiles in the region's file, across all zoom levels
+    var tileCount: Int
     /// Size of the MBTiles file on disk in bytes
-    let fileSizeBytes: Int64
+    var fileSizeBytes: Int64
 
     /// Whether a routing graph database has been built for this region.
     ///
     /// When `true`, a `.routing.db` file exists alongside the `.mbtiles` file
     /// and can be transferred to the watch for offline route computation.
-    let hasRoutingData: Bool
+    var hasRoutingData: Bool
+
+    /// How many missing tiles are worth another try: all but those the server refused for
+    /// good. `RegionCompleter` fetches them. `nil` for a region saved before the app kept
+    /// this number; its file has to be checked.
+    var pendingTiles: Int?
+
+    /// How many missing tiles the app still tries to get, for the user. Estimated from the
+    /// region's size as long as ``pendingTiles`` is not known.
+    var tilesToFetch: Int {
+        pendingTiles ?? max(0, boundingBox.estimateTileCount(zoomLevels: zoomLevels) - tileCount)
+    }
+
+    /// Tells the user that tiles are missing and whether the app tries to get them, or `nil`
+    /// if the region has them all.
+    var missingTilesNote: String? {
+        guard tilesToFetch > 0 else {
+            let refused = boundingBox.estimateTileCount(zoomLevels: zoomLevels) - tileCount
+            guard refused > 0 else { return nil }
+            return refused == 1
+                ? "1 map tile is missing and cannot be downloaded."
+                : "\(refused) map tiles are missing and cannot be downloaded."
+        }
+        let count = tilesToFetch == 1 ? "1 map tile is missing." : "\(tilesToFetch) map tiles are missing."
+        return "\(count) OpenHiker keeps trying to get \(tilesToFetch == 1 ? "it" : "them") while it is open."
+    }
 
     /// The filename for the MBTiles database, derived from the region's UUID.
     var mbtilesFilename: String {
@@ -77,9 +102,10 @@ struct Region: Identifiable, Codable, Sendable, Hashable {
     ///   - boundingBox: Geographic bounding box of the downloaded area.
     ///   - zoomLevels: Range of zoom levels included in the download.
     ///   - createdAt: Timestamp of creation (defaults to now).
-    ///   - tileCount: Total number of tiles downloaded.
+    ///   - tileCount: Number of tiles in the region's file.
     ///   - fileSizeBytes: Size of the MBTiles file on disk in bytes.
     ///   - hasRoutingData: Whether a routing graph has been built for this region.
+    ///   - pendingTiles: How many missing tiles are worth another try, or `nil` if not known.
     init(
         id: UUID = UUID(),
         name: String,
@@ -88,7 +114,8 @@ struct Region: Identifiable, Codable, Sendable, Hashable {
         createdAt: Date = Date(),
         tileCount: Int,
         fileSizeBytes: Int64,
-        hasRoutingData: Bool = false
+        hasRoutingData: Bool = false,
+        pendingTiles: Int? = nil
     ) {
         self.id = id
         self.name = name
@@ -98,6 +125,7 @@ struct Region: Identifiable, Codable, Sendable, Hashable {
         self.tileCount = tileCount
         self.fileSizeBytes = fileSizeBytes
         self.hasRoutingData = hasRoutingData
+        self.pendingTiles = pendingTiles
     }
 }
 
@@ -263,7 +291,7 @@ struct RegionMetadata: Identifiable, Codable, Sendable {
     let minZoom: Int
     /// Maximum zoom level available in this region's tiles
     let maxZoom: Int
-    /// Total number of tiles in the region
+    /// Number of tiles in the region's file, across all zoom levels
     let tileCount: Int
 
     /// Whether an offline routing graph database is available for this region.
@@ -299,7 +327,7 @@ struct RegionMetadata: Identifiable, Codable, Sendable {
     ///   - boundingBox: Geographic bounding box.
     ///   - minZoom: Minimum available zoom level.
     ///   - maxZoom: Maximum available zoom level.
-    ///   - tileCount: Total number of tiles.
+    ///   - tileCount: Number of tiles in the region's file.
     ///   - hasRoutingData: Whether a routing database is available.
     init(
         id: UUID,

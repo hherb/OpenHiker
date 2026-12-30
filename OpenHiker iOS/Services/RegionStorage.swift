@@ -244,20 +244,48 @@ class RegionStorage: ObservableObject {
         var marked: Region?
         try updateList { all in
             guard let index = all.firstIndex(where: { $0.id == regionId }) else { return }
-            let stored = all[index]
-            all[index] = Region(
-                id: stored.id,
-                name: stored.name,
-                boundingBox: stored.boundingBox,
-                zoomLevels: stored.zoomLevels,
-                createdAt: stored.createdAt,
-                tileCount: stored.tileCount,
-                fileSizeBytes: stored.fileSizeBytes,
-                hasRoutingData: true
-            )
+            all[index].hasRoutingData = true
             marked = all[index]
         }
         return marked
+    }
+
+    /// Puts the file of a completed region in place of the one it was made from, and records
+    /// the new tile counts.
+    ///
+    /// The file is replaced in one step, so nothing sees it half written. A map that has the
+    /// old one open opens the new one at the next tile (``TileStore/getTile(_:)``). Only the
+    /// counts and the file size change on the stored region. Call it on the main actor, where
+    /// the views delete regions.
+    ///
+    /// - Parameters:
+    ///   - download: What ``TileDownloader/completeRegion(_:fileURL:)`` returned.
+    ///   - regionId: The region that was completed.
+    /// - Returns: The stored region with the new counts, or `nil` when the region is no
+    ///   longer on the list. The new file is then deleted.
+    /// - Throws: As ``saveRegion(_:)``, or the error of the file system.
+    func saveCompletedTiles(_ download: RegionTileDownload, for regionId: UUID) throws -> Region? {
+        let listed: [Region] = try RegionListFile.load(from: metadataURL)
+        guard let region = listed.first(where: { $0.id == regionId }) else {
+            // Without new tiles this is the region's own file, which is deleted already
+            if fileManager.fileExists(atPath: download.fileURL.path) {
+                try fileManager.removeItem(at: download.fileURL)
+            }
+            return nil
+        }
+        let fileURL = mbtilesURL(for: region)
+        if download.fileURL != fileURL {
+            _ = try fileManager.replaceItemAt(fileURL, withItemAt: download.fileURL)
+        }
+        var saved: Region?
+        try updateList { all in
+            guard let index = all.firstIndex(where: { $0.id == regionId }) else { return }
+            all[index].tileCount = download.storedTiles
+            all[index].pendingTiles = download.pendingTiles
+            all[index].fileSizeBytes = fileSize(at: fileURL)
+            saved = all[index]
+        }
+        return saved
     }
 
     /// Deletes a region and its associated MBTiles and routing files from disk.
@@ -349,26 +377,29 @@ class RegionStorage: ObservableObject {
     ///
     /// - Parameters:
     ///   - request: The original ``RegionSelectionRequest`` that initiated the download.
-    ///   - mbtilesURL: The URL of the downloaded MBTiles file.
-    ///   - tileCount: The total number of tiles that were downloaded.
+    ///   - download: The finished download.
+    ///   - hasRoutingData: Whether a routing database was built for the region.
     /// - Returns: A fully populated ``Region`` ready to be saved.
     func createRegion(
         from request: RegionSelectionRequest,
-        mbtilesURL: URL,
-        tileCount: Int,
+        download: RegionTileDownload,
         hasRoutingData: Bool = false
     ) -> Region {
-        let fileSize = (try? fileManager.attributesOfItem(atPath: mbtilesURL.path)[.size] as? Int64) ?? 0
-
-        return Region(
-            id: UUID(uuidString: mbtilesURL.deletingPathExtension().lastPathComponent) ?? UUID(),
+        Region(
+            id: UUID(uuidString: download.fileURL.deletingPathExtension().lastPathComponent) ?? UUID(),
             name: request.name,
             boundingBox: request.boundingBox,
             zoomLevels: request.zoomLevels,
-            tileCount: tileCount,
-            fileSizeBytes: fileSize,
-            hasRoutingData: hasRoutingData
+            tileCount: download.storedTiles,
+            fileSizeBytes: fileSize(at: download.fileURL),
+            hasRoutingData: hasRoutingData,
+            pendingTiles: download.pendingTiles
         )
+    }
+
+    /// The size of a file in bytes, or 0 if it cannot be read.
+    private func fileSize(at url: URL) -> Int64 {
+        (try? fileManager.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
     }
 
     /// Converts a ``Region`` to a ``RegionMetadata`` object for watch transfer.

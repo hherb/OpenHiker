@@ -58,6 +58,8 @@ Downloaded regions are shown as **blue-outlined polygons** on the map, so you ca
 - A progress bar shows tiles downloaded and percentage
 - You can cancel the download at any time
 - Downloads run in the background — you can use other parts of the app
+- If some tiles cannot be had, the region is saved without them. OpenHiker keeps trying to get them in the
+  background, also while the app is closed
 
 <!-- Screenshot: Download bottom sheet -->
 > **[Screenshot placeholder]** *Bottom sheet showing region name "Blue Ridge", tile server OpenTopoMap, zoom 12-16, estimated 3,200 tiles, with a Download button*
@@ -70,6 +72,7 @@ Each region card shows:
 - Name
 - Area coverage
 - Tile count and file size
+- How many map tiles are still missing, if any
 - Zoom range
 
 Actions:
