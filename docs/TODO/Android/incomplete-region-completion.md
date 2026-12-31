@@ -23,6 +23,9 @@ none. Before this change the holes stayed until the user deleted the region and 
   (`MainActivity.onStart`), 15 minutes after an incomplete download, and then at growing intervals (up to 5
   hours) until nothing is left to get. It survives a restart of the app or the device. Opening the app does not
   interrupt a running attempt.
+- A server that fails tile after tile (#145) is not asked again just because the app is opened: for 15 minutes the
+  scheduled attempt stays as it is, its growing interval included (#153; `isServerResting`). Requests that got no
+  answer do not count, since the network may be back.
 - The Regions tab says how many tiles are missing and whether the app keeps trying or cannot get them.
 - A problem on the device that keeps a region from being completed (full storage, a missing or damaged file) is
   shown in the Regions tab in place of that note, with what to do about it (#150; `completionProblem`,
@@ -50,4 +53,7 @@ the network midway kept its finished batches.
   (#149).
 - A problem on the device is forgotten when the app's process ends, and an attempt needs a network. So without
   one, a restarted app says again that it keeps trying.
-- Returning to the app asks a failing server again at once, for each incomplete region (#153).
+- An attempt still tries each incomplete region, even if the server failed for the one before. Otherwise a region
+  whose tiles the server always fails for would keep the others from being completed.
+- That a server failed is forgotten when the app's process ends. It is also not noticed when fewer than 36 tiles are
+  missing: opening the app then asks for them at once.

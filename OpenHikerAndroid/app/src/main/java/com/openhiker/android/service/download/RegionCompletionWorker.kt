@@ -19,6 +19,7 @@
 package com.openhiker.android.service.download
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import androidx.hilt.work.HiltWorker
 import androidx.work.BackoffPolicy
@@ -33,6 +34,16 @@ import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.CancellationException
 import java.util.concurrent.TimeUnit
+
+/**
+ * Whether a map server failed so recently that opening the app must not ask it for tiles again
+ * (#153). It is left alone for [RegionCompletionWorker.RETRY_MINUTES] minutes.
+ *
+ * @param failedAtMs When a server last failed tile after tile, or null if none did.
+ * @param nowMs The current time on the same clock, in milliseconds.
+ */
+internal fun isServerResting(failedAtMs: Long?, nowMs: Long): Boolean =
+    failedAtMs != null && nowMs - failedAtMs < TimeUnit.MINUTES.toMillis(RegionCompletionWorker.RETRY_MINUTES)
 
 /**
  * Fetches the missing tiles of incomplete regions in the background until none is left.
@@ -80,9 +91,25 @@ class RegionCompletionWorker @AssistedInject constructor(
         @Volatile
         private var isRunning = false
 
-        /** Tries at once to complete the regions, unless an attempt is running already. */
+        /**
+         * When a map server last failed tile after tile, or null if none did since the app's
+         * process started. On the clock that also runs while the device sleeps.
+         */
+        @Volatile
+        private var serverFailedAtMs: Long? = null
+
+        /** Remembers that a map server just failed tile after tile (see [isServerResting]). */
+        fun serverFailed() {
+            serverFailedAtMs = SystemClock.elapsedRealtime()
+        }
+
+        /**
+         * Tries at once to complete the regions, unless an attempt is running already or a map
+         * server failed a short while ago. The attempt that is scheduled then stays as it is.
+         */
         fun runNow(context: Context) {
-            if (!isRunning) schedule(context, delayMinutes = 0)
+            if (isRunning || isServerResting(serverFailedAtMs, SystemClock.elapsedRealtime())) return
+            schedule(context, delayMinutes = 0)
         }
 
         /**

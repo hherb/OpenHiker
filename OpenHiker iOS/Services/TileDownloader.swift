@@ -53,6 +53,8 @@ struct RegionTileDownload: Sendable {
     /// How many seconds the server is to be left alone. 0 if it did not end the requests by
     /// asking for a pause.
     let serverWait: TimeInterval
+    /// Whether the requests ended because the server failed for tile after tile (#145).
+    var serverFailed = false
 
     /// Tells the user how many tiles are missing and why, or `nil` if the file holds them all.
     var missingTilesNote: String? {
@@ -68,13 +70,14 @@ struct RegionTileDownload: Sendable {
 /// Why ``TileDownloader`` could not download a region, apart from network and file errors.
 enum TileDownloadError: Error, LocalizedError {
     /// The server delivered none of the region's tiles. `reason` tells the user why, and
-    /// `serverWait` how many seconds the server wants to be left alone.
-    case noTiles(total: Int, reason: String, serverWait: TimeInterval)
+    /// `serverWait` how many seconds the server wants to be left alone. For `serverFailed`
+    /// see ``RegionTileDownload/serverFailed``.
+    case noTiles(total: Int, reason: String, serverWait: TimeInterval, serverFailed: Bool)
 
     /// The sentence shown to the user in the "Download Failed" alert.
     var errorDescription: String? {
         switch self {
-        case .noTiles(let total, let reason, _):
+        case .noTiles(let total, let reason, _, _):
             return "None of the \(total) map tiles could be downloaded. \(reason)"
         }
     }
@@ -529,7 +532,8 @@ actor TileDownloader {
         guard result.storedTiles > 0 else {
             throw download.networkError
                 ?? TileDownloadError.noTiles(
-                    total: totalTiles, reason: result.failure?.text ?? "", serverWait: result.serverWait
+                    total: totalTiles, reason: result.failure?.text ?? "", serverWait: result.serverWait,
+                    serverFailed: result.serverFailed
                 )
         }
         isFinished = true
@@ -689,6 +693,7 @@ actor TileDownloader {
                     print("The server failed for \(download.givenUpInARow) tiles and delivered none, "
                         + "so it is not asked for the rest: \(failure.cause)")
                     download.finalFailure = failure
+                    download.serverFailed = true
                 }
 
                 // Periodic commit to keep SQLite's journal small
@@ -790,6 +795,8 @@ actor TileDownloader {
         /// How long the server is to be left alone, in seconds, if its pause ended the requests:
         /// as long as it asked for, but at least ``maxRetryWait``. Else 0.
         var serverWait: TimeInterval = 0
+        /// Whether the requests ended because the server failed for tile after tile.
+        var serverFailed = false
         /// The file of the region that is being completed, or `nil` for a download the user
         /// started. A completion ends when the user starts a download or this file is gone.
         var completedFile: URL?
@@ -809,7 +816,7 @@ actor TileDownloader {
                 fileURL: fileURL, totalTiles: totalTiles, storedTiles: storedTiles,
                 pendingTiles: totalTiles - storedTiles - refusedForGood,
                 failure: finalFailure ?? failures.max { $0.value < $1.value }?.key,
-                serverWait: serverWait
+                serverWait: serverWait, serverFailed: serverFailed
             )
         }
 

@@ -301,6 +301,7 @@ final class TileDownloaderTests: XCTestCase {
         )
         XCTAssertEqual(download.pendingTiles, 20)
         XCTAssertEqual(download.serverWait, 3600)
+        XCTAssertFalse(download.serverFailed)
     }
 
     /// A tile told to wait four times, with no other tile in between, shows that waiting does
@@ -320,7 +321,7 @@ final class TileDownloaderTests: XCTestCase {
     func testAPauseWithoutATimeStillLeavesTheServerAlone() async throws {
         StubTileServer.queue(Array(repeating: .status(429), count: 4), for: worldTile)
         let error = await errorThrown { try await makeDownloader().downloadRegion(request(0...0)) { _ in } }
-        guard case TileDownloadError.noTiles(_, _, let serverWait)? = error else {
+        guard case TileDownloadError.noTiles(_, _, let serverWait, _)? = error else {
             return XCTFail("\(String(describing: error))")
         }
         XCTAssertEqual(serverWait, 60)
@@ -371,6 +372,18 @@ final class TileDownloaderTests: XCTestCase {
         XCTAssertEqual(download.pendingTiles, download.totalTiles - download.storedTiles)
         XCTAssertEqual(download.failure, TileDownloader.failure(status: 503, retryAfter: nil))
         XCTAssertEqual(download.serverWait, 0)
+        XCTAssertTrue(download.serverFailed)
+    }
+
+    /// A download without any tile tells too that the server only failed (#153).
+    func testADownloadWithoutATileTellsThatTheServerFailed() async throws {
+        breakTheServer(for: paths(zoom: 3))
+        let error = await errorThrown {
+            try await makeDownloader(minRequestInterval: .milliseconds(1)).downloadRegion(request(3...3)) { _ in }
+        }
+        guard case TileDownloadError.noTiles(_, _, _, serverFailed: true)? = error else {
+            return XCTFail("\(String(describing: error))")
+        }
     }
 
     /// A tile that arrives shows that the server works, however many it fails for. Those it
@@ -381,6 +394,7 @@ final class TileDownloaderTests: XCTestCase {
         let download = try await makeDownloader(minRequestInterval: .milliseconds(1))
             .downloadRegion(request(3...4)) { _ in }
         XCTAssertEqual(download.storedTiles, download.totalTiles - broken.count)
+        XCTAssertFalse(download.serverFailed)
     }
 
     /// Exactly 36 tiles given up end the requests. Refused and cached tiles in between change

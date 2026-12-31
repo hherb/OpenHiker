@@ -127,12 +127,15 @@ internal fun completionProblem(error: Throwable): String {
  *   the server refused for good.
  * @property failure Why tiles were left out, or null if none was. If there were several
  *   reasons, the one that ended the download, else the most frequent.
+ * @property serverFailed Whether the fetching ended because the server failed tile after
+ *   tile. False if the last of these tiles got no answer: then the network may be gone.
  */
 internal data class TileCollection(
     val stored: Int,
     val failed: Int,
     val pending: Int,
-    val failure: TileFailure?
+    val failure: TileFailure?,
+    val serverFailed: Boolean = false
 )
 
 /**
@@ -195,6 +198,7 @@ internal suspend fun collectTiles(
     val failures = mutableMapOf<TileFailure, Int>()
     var finalFailure: TileFailure? = null
     var givenUpInARow = 0
+    var serverFailed = false
     mapConcurrently(missing, maxInFlight, startIntervalMs, fetchTile)
         .takeWhile { (tile, result) ->
             when (result) {
@@ -212,6 +216,7 @@ internal suspend fun collectTiles(
                         val cause = result.failure.cause
                         Log.w(TAG, "$givenUpInARow tiles in a row given up, not asking for the rest: $cause")
                         finalFailure = result.failure
+                        serverFailed = result.failure != NO_ANSWER
                     }
                 }
             }
@@ -225,7 +230,8 @@ internal suspend fun collectTiles(
         stored = stored,
         failed = tiles.size - stored,
         pending = tiles.size - stored - failures.filterKeys { !it.mayChange }.values.sum(),
-        failure = finalFailure ?: failures.maxByOrNull { it.value }?.key
+        failure = finalFailure ?: failures.maxByOrNull { it.value }?.key,
+        serverFailed = serverFailed
     )
 }
 
@@ -314,6 +320,13 @@ private fun mayChange(status: Int?): Boolean =
 private fun asksForPause(status: Int?, retryAfterMs: Long?): Boolean =
     status == HTTP_TOO_MANY_REQUESTS || (retryAfterMs != null && mayChange(status))
 
+/** Why a tile is missing whose request got no answer. */
+private val NO_ANSWER = TileFailure(
+    "The map server could not be reached.",
+    "Check the internet connection and try again.",
+    mayChange = true
+)
+
 /**
  * Tells the user why tiles are missing and what to do about it. Same texts as Apple's
  * `TileDownloader.failure`.
@@ -323,11 +336,7 @@ private fun asksForPause(status: Int?, retryAfterMs: Long?): Boolean =
  * @return The cause and the advice, one sentence each.
  */
 internal fun tileFailure(status: Int?, retryAfterMs: Long?): TileFailure = when {
-    status == null -> TileFailure(
-        "The map server could not be reached.",
-        "Check the internet connection and try again.",
-        mayChange = true
-    )
+    status == null -> NO_ANSWER
     asksForPause(status, retryAfterMs) -> {
         // Rounded up, without the overflow that adding to a huge wait would cause
         val minutes = (retryAfterMs ?: 0).let { it / MS_PER_MINUTE + if (it % MS_PER_MINUTE > 0) 1 else 0 }
@@ -701,7 +710,8 @@ class TileDownloadService @Inject constructor(
     }
 
     /**
-     * Fetches [tiles] into an open region file, as [collectTiles] describes.
+     * Fetches [tiles] into an open region file, as [collectTiles] describes. If the server
+     * only fails, opening the app does not ask it again at once (#153).
      *
      * @param tiles The tiles to fetch.
      * @param tileServer The tile server to fetch them from.
@@ -735,7 +745,7 @@ class TileDownloadService @Inject constructor(
             batchSize = TILES_PER_BATCH,
             writeBatch = store::insertTiles,
             onTileStored = onTileStored
-        )
+        ).also { if (it.serverFailed) RegionCompletionWorker.serverFailed() }
     }
 
     /**

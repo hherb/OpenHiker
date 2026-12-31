@@ -72,6 +72,11 @@ final class RegionCompleter {
     /// When the pause a map server asked for ends, or `nil` if none asked for one.
     private var serverPauseEnd: ContinuousClock.Instant?
 
+    /// When opening the app may start an attempt at once again after a map server failed for
+    /// tile after tile, or `nil` if none did. Unlike a pause it does not keep an attempt that
+    /// runs from trying the other regions: the server may fail for the tiles of one region only.
+    private var serverRestEnd: ContinuousClock.Instant?
+
     /// Creates a completer. The app uses ``shared``; tests pass their own values.
     ///
     /// - Parameters:
@@ -104,22 +109,26 @@ final class RegionCompleter {
     }
 
     /// How many seconds a map server still wants to be left alone.
-    private var serverPauseLeft: TimeInterval {
-        guard let serverPauseEnd else { return 0 }
-        return max(0, now().duration(to: serverPauseEnd) / .seconds(1))
+    private var serverPauseLeft: TimeInterval { secondsLeft(until: serverPauseEnd) }
+
+    /// How many seconds from now until `end`; 0 if it is over or `nil`.
+    private func secondsLeft(until end: ContinuousClock.Instant?) -> TimeInterval {
+        guard let end else { return 0 }
+        return max(0, now().duration(to: end) / .seconds(1))
     }
 
     /// Makes an attempt to complete the regions, and more until no tile is left to get.
     ///
     /// It replaces the attempt that is being waited for. An attempt that runs already is left
-    /// alone. A pause the server asked for since the app was started is waited out.
+    /// alone. A pause the server asked for since the app was started is waited out, and a
+    /// server that failed for tile after tile is left alone for ``retryInterval`` (#153).
     ///
     /// - Parameter delay: Seconds to wait before the first attempt.
     func start(after delay: TimeInterval = 0) {
         guard !isCompleting else { return }
         attempts?.cancel()
         attempts = Task {
-            var wait = max(delay, serverPauseLeft)
+            var wait = max(delay, serverPauseLeft, secondsLeft(until: serverRestEnd))
             repeat {
                 do {
                     if wait > 0 { try await sleep(wait) }
@@ -139,20 +148,26 @@ final class RegionCompleter {
     /// - Parameter download: The download that ended. Its region is on the list.
     func downloadEnded(_ download: RegionTileDownload) {
         guard download.pendingTiles > 0 else { return }
-        respectPause(of: download.serverWait)
+        leaveServerAlone(for: download.serverWait, failed: download.serverFailed)
         start(after: Self.retryInterval)
     }
 
-    /// Remembers the pause the server asked for when a download failed because of it.
+    /// Remembers to leave the server alone when a download failed because of it.
     ///
     /// - Parameter error: What ``TileDownloader/downloadRegion(_:server:progress:)`` threw.
     func downloadFailed(_ error: Error) {
-        if case TileDownloadError.noTiles(_, _, let serverWait) = error { respectPause(of: serverWait) }
+        if case TileDownloadError.noTiles(_, _, let serverWait, let serverFailed) = error {
+            leaveServerAlone(for: serverWait, failed: serverFailed)
+        }
     }
 
-    /// Remembers that the server is to be left alone for `wait` seconds. A pause that already
-    /// lasts longer is kept.
-    private func respectPause(of wait: TimeInterval) {
+    /// Remembers how long the server is to be left alone.
+    ///
+    /// - Parameters:
+    ///   - wait: The pause the server asked for, in seconds. One that already lasts longer is kept.
+    ///   - failed: Whether the server failed for tile after tile (``serverRestEnd``).
+    private func leaveServerAlone(for wait: TimeInterval, failed: Bool) {
+        if failed { serverRestEnd = now() + .seconds(Self.retryInterval) }
         guard wait > serverPauseLeft else { return }
         serverPauseEnd = now() + .seconds(wait)
     }
@@ -193,7 +208,7 @@ final class RegionCompleter {
                     throw TileStoreError.fileNotFound(fileURL.path)
                 }
                 let download = try await complete(region, fileURL)
-                respectPause(of: download.serverWait)
+                leaveServerAlone(for: download.serverWait, failed: download.serverFailed)
                 // An earlier attempt may have put the file in place and failed to record it
                 let mayBeNew = download.fileURL != fileURL || region.pendingTiles != nil
                 guard let saved = try storage.saveCompletedTiles(download, for: region.id) else { continue }

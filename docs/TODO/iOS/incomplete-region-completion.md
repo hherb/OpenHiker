@@ -10,6 +10,8 @@ same code. watchOS downloads no tiles; it receives the completed region from the
 - `RegionCompleter` goes over the incomplete regions when the app comes to the foreground, 15 minutes after an
   incomplete download, at once when an incomplete region is sent to the watch, and every 15 minutes while tiles
   are missing. A pause the server asked for is waited out as long as the app is not restarted.
+- A server that fails tile after tile (#145) is not asked again just because the app is opened: the attempt waits
+  until 15 minutes have passed since then (#153; `RegionTileDownload.serverFailed`).
 - `TileDownloader.completeRegion` adds the missing tiles to a copy of the region's file, and
   `RegionStorage.saveCompletedTiles` puts the copy in its place in one step. So a map, a transfer to the watch or
   a cancel never meets a half-written file. Apple's SQLite refuses to read a file that was replaced while it was
@@ -37,4 +39,7 @@ With the real OpenTopoMap server: a region with 4 of 18 tiles had all 18 twelve 
 - Tiles the server refused are asked for again as long as others are pending, and a temporary 403 counts as final
   (#149).
 - With a full storage, each attempt fetches tiles it cannot keep (#154).
-- Returning to the app asks a failing server again at once, for each incomplete region (#153).
+- An attempt still tries each incomplete region, even if the server failed for the one before. Otherwise a region
+  whose tiles the server always fails for would keep the others from being completed.
+- That a server failed is forgotten when the app is restarted. It is also not noticed when fewer than 36 tiles are
+  missing: opening the app then asks for them at once.
