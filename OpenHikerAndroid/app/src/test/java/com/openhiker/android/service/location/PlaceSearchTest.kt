@@ -18,6 +18,7 @@
 
 package com.openhiker.android.service.location
 
+import android.content.ContextWrapper
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
@@ -26,7 +27,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 
-/** Tests the retries of [findPlaces]. The phone's geocoder is replaced by a function. */
+/**
+ * Tests [findPlaces]: its retries, with a function in place of the phone's geocoder, and a phone
+ * without a geocoder, which is what Android's stubs for unit tests look like.
+ */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlaceSearchTest {
 
@@ -44,9 +48,16 @@ class PlaceSearchTest {
     @Test
     fun `a search that keeps failing ends with the error`() = runTest {
         var attempts = 0
-        val error = runCatching { findPlaces { attempts++; throw IOException("offline") } }.exceptionOrNull()
+        val error = runCatching { findPlaces { throw IOException("attempt ${++attempts}") } }.exceptionOrNull()
 
         assertTrue("$error", error is IOException)
-        assertEquals(3, attempts)
+        assertEquals("attempt 3", error?.message)
+    }
+
+    @Test
+    fun `a phone without a geocoder is an error, not an empty result`() = runTest {
+        val error = runCatching { findPlaces(ContextWrapper(null), "Dorrigo") }.exceptionOrNull()
+
+        assertTrue("$error", error is IOException)
     }
 }

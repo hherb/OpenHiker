@@ -52,7 +52,7 @@ data class Place(val name: String, val latitude: Double, val longitude: Double)
  *
  * @param context Any context.
  * @param query What the user typed, such as "Dorrigo".
- * @return The places found, best match first. Empty if there is none.
+ * @return The places found, in the geocoder's order. Empty if there is none.
  * @throws IOException If the search failed, or the phone has no geocoder.
  */
 suspend fun findPlaces(context: Context, query: String): List<Place> = withContext(Dispatchers.IO) {
@@ -60,9 +60,9 @@ suspend fun findPlaces(context: Context, query: String): List<Place> = withConte
     findPlaces {
         // The call that does not block needs Android 13; blocking is fine on this dispatcher
         @Suppress("DEPRECATION")
-        Geocoder(context).getFromLocationName(query, MAX_PLACES).orEmpty().map {
-            Place(it.getAddressLine(0) ?: it.featureName ?: query, it.latitude, it.longitude)
-        }
+        Geocoder(context).getFromLocationName(query, MAX_PLACES).orEmpty()
+            .filter { it.hasLatitude() && it.hasLongitude() }
+            .map { Place(it.getAddressLine(0) ?: it.featureName ?: query, it.latitude, it.longitude) }
     }
 }
 

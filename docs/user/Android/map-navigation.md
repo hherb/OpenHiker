@@ -57,11 +57,12 @@ Downloaded regions are shown as **blue-outlined polygons** on the map, so you ca
 
 1. In the **Regions** tab, tap **+**. The map opens where the main map was last
 2. Find the area: scroll and zoom, or type a name into **Search for a place** and tap a result. The search
-   needs a network connection
+   needs a network connection and sends the text to your phone's search service (Google's on most phones). On
+   a phone without such a service the search field is not shown
 3. Tap **Select Area** and drag a rectangle over the area. A tap without dragging selects the middle of the
    map. The area stays selected when you move the map; tap **Select Area** again to draw a new one
 4. Drag the sheet at the bottom up to set the name, the zoom levels and the tile server
-5. Tap **Download**
+5. Tap **Download**, check the summary and tap **Download** again
 
 ### During Download
 

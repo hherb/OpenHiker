@@ -474,7 +474,7 @@ class MapViewModel @Inject constructor(
         private val KEY_TILE_SOURCE = stringPreferencesKey("tileSourceId")
 
         /** The camera position in the stored preferences; the default where none is stored. */
-        private fun Preferences.camera() = CameraState(
+        internal fun Preferences.camera() = CameraState(
             latitude = this[KEY_LATITUDE] ?: CameraState.DEFAULT_LATITUDE,
             longitude = this[KEY_LONGITUDE] ?: CameraState.DEFAULT_LONGITUDE,
             zoom = this[KEY_ZOOM] ?: CameraState.DEFAULT_ZOOM

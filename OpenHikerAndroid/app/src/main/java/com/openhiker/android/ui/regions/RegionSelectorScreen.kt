@@ -19,6 +19,7 @@
 package com.openhiker.android.ui.regions
 
 import android.graphics.PointF
+import android.location.Geocoder
 import android.util.Log
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -70,6 +71,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -100,6 +102,7 @@ import com.openhiker.core.geo.BoundingBox
 import com.openhiker.core.model.DownloadStatus
 import com.openhiker.core.model.TileServer
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
@@ -126,10 +129,9 @@ private const val TAG = "RegionSelector"
  * Region selection screen with interactive map and drag-to-select.
  *
  * Displays a full-screen MapLibre map where the user can:
- * 1. Browse the map, which opens where the main map was last, or search for a place, and
- *    pick a tile source
+ * 1. Browse the map, which opens where the main map was last, or search for a place
  * 2. Tap "Select Area" and drag to draw a rectangle defining the download area
- * 3. Configure zoom range and region name
+ * 3. Configure zoom range, region name and the tile server to download from
  * 4. View tile count estimate and start download
  * 5. Monitor download progress with cancel option
  *
@@ -162,6 +164,16 @@ fun RegionSelectorScreen(
     var dragStart by remember { mutableStateOf<Offset?>(null) }
     var dragEnd by remember { mutableStateOf<Offset?>(null) }
 
+    // Also drops a half-drawn rectangle: the gesture handler goes away before it could do so
+    fun stopSelecting() {
+        isSelecting = false
+        dragStart = null
+        dragEnd = null
+    }
+
+    // Where this map was last; survives a rotation of the phone, which makes a new map
+    var lastCamera by rememberSaveable { mutableStateOf<CameraPosition?>(null) }
+
     var mapLibreMap by remember { mutableStateOf<MapLibreMap?>(null) }
     // Counts the camera moves, so that the selection is drawn again after each
     var cameraMoves by remember { mutableIntStateOf(0) }
@@ -172,6 +184,9 @@ fun RegionSelectorScreen(
     }
 
     val mapView = remember { MapView(context) }
+
+    // Phones without Google services often have no geocoder
+    val hasPlaceSearch = remember { Geocoder.isPresent() }
 
     // MapView lifecycle
     DisposableEffect(lifecycleOwner) {
@@ -202,18 +217,18 @@ fun RegionSelectorScreen(
     // Set the map style, again each time the network comes back
     LaunchedEffect(tileReloads) {
         val styleJson = TileServer.OPEN_TOPO_MAP.mapStyleJson(tileReloads)
-        val camera = MapViewModel.savedCamera(context)
+        val startCamera = lastCamera ?: MapViewModel.savedCamera(context).let {
+            CameraPosition.Builder().target(LatLng(it.latitude, it.longitude)).zoom(it.zoom).build()
+        }
         mapView.getMapAsync { map ->
             if (mapLibreMap == null) {
-                map.cameraPosition = CameraPosition.Builder()
-                    .target(LatLng(camera.latitude, camera.longitude))
-                    .zoom(camera.zoom)
-                    .build()
+                map.cameraPosition = startCamera
                 // An area is a box between two latitudes and two longitudes, so a rectangle on
                 // the screen matches it only while north is up
                 map.uiSettings.isRotateGesturesEnabled = false
                 map.uiSettings.isTiltGesturesEnabled = false
                 map.addOnCameraMoveListener { cameraMoves++ }
+                map.addOnCameraIdleListener { lastCamera = map.cameraPosition }
             }
             mapLibreMap = map
             map.setStyle(Style.Builder().fromJson(styleJson))
@@ -264,7 +279,10 @@ fun RegionSelectorScreen(
                 onZoomRangeChanged = { min, max -> viewModel.updateZoomRange(min, max) },
                 onNameChanged = { viewModel.updateRegionName(it) },
                 onTileServerSelected = { viewModel.updateTileServer(it) },
-                onDownloadClicked = { viewModel.showConfirmDialog() },
+                onDownloadClicked = {
+                    stopSelecting()
+                    viewModel.showConfirmDialog()
+                },
                 onCancelDownload = { viewModel.cancelDownload() },
                 onNavigateBack = onNavigateBack
             )
@@ -324,9 +342,7 @@ fun RegionSelectorScreen(
                             }
                         }
                     }
-                    dragStart = null
-                    dragEnd = null
-                    isSelecting = false
+                    stopSelecting()
                 }
             }
             Canvas(
@@ -385,7 +401,7 @@ fun RegionSelectorScreen(
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (!isSelecting) {
+                if (!isSelecting && hasPlaceSearch) {
                     PlaceSearchField(onPlaceSelected = { place ->
                         mapLibreMap?.animateCamera(
                             CameraUpdateFactory.newLatLngZoom(
@@ -394,7 +410,10 @@ fun RegionSelectorScreen(
                         )
                     })
                 }
-                Button(onClick = { isSelecting = !isSelecting }, enabled = !isDownloading) {
+                Button(
+                    onClick = { if (isSelecting) stopSelecting() else isSelecting = true },
+                    enabled = !isDownloading
+                ) {
                     Text(if (isSelecting) "Cancel" else "Select Area")
                 }
             }
@@ -412,7 +431,7 @@ private fun PlaceSearchField(onPlaceSelected: (Place) -> Unit) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     var places by remember { mutableStateOf(emptyList<Place>()) }
     // Why no place is listed after a search, or that the search is running
     var message by remember { mutableStateOf<String?>(null) }
@@ -429,8 +448,10 @@ private fun PlaceSearchField(onPlaceSelected: (Place) -> Unit) {
                 places = findPlaces(context, query.trim())
                 if (places.isEmpty()) "No place found for \"${query.trim()}\"" else null
             } catch (e: IOException) {
+                // The geocoder cannot be interrupted, so a cancelled search can still fail here
+                ensureActive()
                 Log.w(TAG, "The place search failed", e)
-                "The search failed. Check the network connection and try again. (${e.message})"
+                "The search failed. Check the network connection and try again."
             }
         }
     }
@@ -521,12 +542,12 @@ private fun snapToDefaultSelection(
 /**
  * Converts a screen-space selection rectangle to geographic coordinates.
  *
- * Uses MapLibre's camera projection to convert the four corners of the
- * screen rectangle to latitude/longitude coordinates.
+ * Uses MapLibre's camera projection to convert the top-left and bottom-right
+ * corners of the screen rectangle to latitude/longitude coordinates.
  *
  * @param map The MapLibre map instance for projection.
- * @param start Top-left corner of the selection in screen pixels.
- * @param end Bottom-right corner of the selection in screen pixels.
+ * @param start Where the drag began, in screen pixels.
+ * @param end Where the drag ended, in any direction from [start].
  * @param viewModel The ViewModel to update with the computed bounds.
  */
 private fun convertSelectionToBounds(
@@ -555,7 +576,7 @@ private fun convertSelectionToBounds(
  *
  * Displays:
  * - Region name text field
- * - Zoom range slider (12-16)
+ * - Zoom range slider (8-18)
  * - Tile count estimate and download size
  * - Tile server selector
  * - Download/cancel buttons
