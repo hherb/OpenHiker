@@ -16,7 +16,7 @@ COMMUNITY ROUTE SHARING
 Share your favorite routes with friends and the hiking community. Transfer routes, waypoints, and map regions directly between devices -- no server or account required.
 
 PRIVACY FIRST
-OpenHiker contains no ads, no analytics, no tracking, and no user accounts. Your location data never leaves your device. Tile downloads are the only network activity, and those happen only when you explicitly request them. Your hiking data stays yours.
+OpenHiker contains no ads, no analytics, no tracking, and no user accounts. Your location data never leaves your device. The app goes online only for maps, trail and elevation data, place search, community routes and, if you enable it, cloud sync. Your hiking data stays yours.
 
 OPEN SOURCE (AGPL-3.0)
 OpenHiker is licensed under the GNU Affero General Public License v3.0. The complete source code is publicly available on GitHub. You can inspect, modify, and redistribute the code. Community contributions are welcome.

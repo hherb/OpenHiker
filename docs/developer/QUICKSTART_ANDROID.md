@@ -90,7 +90,7 @@ OpenHikerAndroid/
 │       │   ├── download/          ← Tile download with rate limiting
 │       │   ├── elevation/         ← Copernicus DEM elevation data
 │       │   ├── export/            ← GPX and PDF exporters
-│       │   ├── location/          ← GPS provider + foreground tracking service
+│       │   ├── location/          ← GPS provider + foreground tracking service, place search
 │       │   ├── map/               ← Offline MapLibre style generation, local tile lookup for the HTTP client
 │       │   ├── navigation/        ← Turn-by-turn navigation with audio cues
 │       │   ├── osm/               ← OSM PBF/Overpass data downloader
@@ -416,7 +416,7 @@ The app declares these permissions in `AndroidManifest.xml`:
 
 | Permission | When used |
 |-----------|-----------|
-| `INTERNET` | Downloading map tiles and OSM trail data |
+| `INTERNET` | Downloading map tiles, OSM trail data and elevation data; community routes |
 | `ACCESS_NETWORK_STATE` | Checking connectivity before downloads |
 | `ACCESS_FINE_LOCATION` | GPS tracking on the map |
 | `ACCESS_COARSE_LOCATION` | Fallback location |

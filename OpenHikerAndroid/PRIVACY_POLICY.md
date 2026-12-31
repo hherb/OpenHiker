@@ -1,7 +1,7 @@
 # OpenHiker Privacy Policy
 
 **Effective Date:** February 2026
-**Last Updated:** February 2026
+**Last Updated:** January 2027
 
 ## Overview
 
@@ -28,6 +28,10 @@ When you download map regions for offline use, the app fetches map tile images f
 - **OpenStreetMap:** [https://wiki.openstreetmap.org/wiki/Privacy_Policy](https://wiki.openstreetmap.org/wiki/Privacy_Policy)
 
 These tile servers may log standard HTTP request information (such as your IP address and the tiles requested). OpenHiker has no control over these external services. Once tiles are downloaded, they are stored locally on your device and no further network requests are needed for map display.
+
+## Place Search
+
+When you search for a place on the region download screen, the text you type is sent to the geocoding service of your device. On devices with Google services this is Google's, governed by Google's privacy policy. OpenHiker does not add your GPS position to the search. Nothing is sent unless you start a search.
 
 ## User Accounts and Authentication
 

@@ -454,13 +454,8 @@ class MapViewModel @Inject constructor(
             Log.e(TAG, "Cannot read the saved map position", e)
             return
         }
-        val savedLat = prefs[KEY_LATITUDE]
-        val savedLon = prefs[KEY_LONGITUDE]
-        val latitude = savedLat ?: CameraState.DEFAULT_LATITUDE
-        val longitude = savedLon ?: CameraState.DEFAULT_LONGITUDE
-        val zoom = prefs[KEY_ZOOM] ?: CameraState.DEFAULT_ZOOM
-        _cameraState.value = CameraState(latitude, longitude, zoom)
-        _hasSavedPosition.value = savedLat != null && savedLon != null
+        _cameraState.value = prefs.camera()
+        _hasSavedPosition.value = prefs[KEY_LATITUDE] != null && prefs[KEY_LONGITUDE] != null
 
         val tileSourceId = prefs[KEY_TILE_SOURCE]
         if (tileSourceId != null) {
@@ -477,6 +472,26 @@ class MapViewModel @Inject constructor(
         private val KEY_LONGITUDE = doublePreferencesKey("lastLongitude")
         private val KEY_ZOOM = doublePreferencesKey("lastZoom")
         private val KEY_TILE_SOURCE = stringPreferencesKey("tileSourceId")
+
+        /** The camera position in the stored preferences; the default where none is stored. */
+        internal fun Preferences.camera() = CameraState(
+            latitude = this[KEY_LATITUDE] ?: CameraState.DEFAULT_LATITUDE,
+            longitude = this[KEY_LONGITUDE] ?: CameraState.DEFAULT_LONGITUDE,
+            zoom = this[KEY_ZOOM] ?: CameraState.DEFAULT_ZOOM
+        )
+
+        /**
+         * Reads where the main map was last, for another map to start there. The default
+         * position if none was stored or it cannot be read.
+         *
+         * @param context Any context.
+         */
+        suspend fun savedCamera(context: Context): CameraState = try {
+            context.mapDataStore.data.first().camera()
+        } catch (e: IOException) {
+            Log.e(TAG, "Cannot read the saved map position", e)
+            CameraState()
+        }
 
         /** Default minimum zoom level for region downloads. */
         private const val DEFAULT_DOWNLOAD_MIN_ZOOM = 12

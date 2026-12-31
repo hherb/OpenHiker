@@ -4,7 +4,7 @@ Working notes for picking up in-flight work. Each section is one self-contained 
 start, and how to verify. Remove a section once its slice has landed. Add a new section when handing off new
 work. Planned work that has not started lives in `ROADMAP.md`.
 
-Last updated: 2026-12-31.
+Last updated: 2027-01-01.
 
 ---
 
@@ -18,8 +18,17 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
   sync, the native macOS app). Since then: P2P sharing, mapless trail display, on-demand tile requests from the
   watch, periodic route sync, and a watchOS toolbar below the map.
 - **Android:** phases 1–5 merged (PRs #14, #20, #26, #33, #34). MapLibre offline maps, A* routing, navigation,
-  history, waypoints, export, community routes, cloud-drive sync, settings. Last Android change: 2026-12-31
-  (the region list says why a region cannot be completed, #150).
+  history, waypoints, export, community routes, cloud-drive sync, settings. Last Android change: 2027-01-01
+  (the download screen's map can be moved and searched).
+- **Android region download screen** (`RegionSelectorScreen`, found on a phone). Its map could not be moved: the
+  overlay for drawing the area took every gesture, as any Compose sibling with a `pointerInput` does, even an
+  idle one. The overlay now has one only after "Select Area", as on iOS, and until the drag ends (iOS: until
+  "Done"). The map starts at the main map's last position (`MapViewModel.savedCamera`), keeps its own when the
+  phone is rotated, does not rotate or tilt itself, and the drawn area follows it. The place search uses the
+  phone's `Geocoder` (`findPlaces`, `service/location/PlaceSearch.kt`), and its field is hidden on a phone without
+  one; iOS and macOS use MapKit. The gestures have no automated test. Scrolling, double-tap zoom and drawing were
+  checked on a phone; rotating it and the search without a network on an emulator; pinch zoom was not. Open: very
+  large areas and those across 180° (#157), landscape (#159), and the privacy texts (#158).
 - **Incomplete regions complete themselves** (Android, iOS, macOS). A download keeps the tiles it got, and the
   app adds the missing ones later under the same region id. `pendingTiles` in the region list counts the missing
   tiles worth another try (not those refused for good); null means an older region whose file is checked once.
@@ -323,7 +332,7 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
 | iOS tests (`OpenHikerTests`) | `xcodebuild test … -scheme OpenHiker` on `iPhone 17,OS=27.0` | **253/253 pass** (2026-12-31) |
 | watchOS build | `… -scheme 'OpenHiker Watch App'` on `Apple Watch Ultra 3 (49mm),OS=26.5` | builds (2026-12-31) |
 | macOS build | `… -scheme 'OpenHiker macOS' -destination 'platform=macOS'` | builds |
-| Android tests | `cd OpenHikerAndroid && ./gradlew test --continue` | all pass (`:core` 360/360, `:app` 380/380 per variant; 2026-12-31) |
+| Android tests | `cd OpenHikerAndroid && ./gradlew test --continue` | all pass (`:core` 360/360, `:app` 385/385 per variant; 2027-01-01) |
 
 The older destinations (iPhone 16 Pro, Apple Watch Ultra 2) only have old runtimes installed (iOS 18.4, watchOS
 11.x), and the iPhone 16 Pro run failed to find a destination (exit 70). CLAUDE.md and the skills now pin current
