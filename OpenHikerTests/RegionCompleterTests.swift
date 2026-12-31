@@ -15,6 +15,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with OpenHiker. If not, see <https://www.gnu.org/licenses/>.
 
+import SQLite3
 import XCTest
 @testable import OpenHiker
 
@@ -162,6 +163,56 @@ final class RegionCompleterTests: XCTestCase {
         }.start()
         try await wait(until: { self.completed.count == 2 })
         XCTAssertEqual(tried, ["Broken", "Fine", "Broken"])
+    }
+
+    /// What keeps a region from being completed is kept for the region list, until an attempt
+    /// works (#150). A region whose file is gone is not tried, but reported too.
+    func testAProblemOnTheDeviceIsReportedUntilAnAttemptWorks() async throws {
+        let full = try addRegion("Full disk", pending: 5)
+        let lost = try addRegion("Lost file", pending: 5, age: 1)
+        try FileManager.default.removeItem(at: storage.mbtilesURL(for: lost))
+        waitsForEver = true
+        var isFull = true
+        let completer = makeCompleter { _ in
+            if isFull { throw CocoaError(.fileWriteOutOfSpace) }
+            return try self.result(pending: 5)
+        }
+        completer.start()
+        try await wait(until: { !self.waits.isEmpty })
+        XCTAssertEqual(tried, ["Full disk"])
+        XCTAssertEqual(storage.completionProblems, [
+            full.id: RegionCompleter.problem(CocoaError(.fileWriteOutOfSpace)),
+            lost.id: RegionCompleter.problem(TileStoreError.fileNotFound(""))
+        ])
+
+        isFull = false
+        completer.start()
+        try await wait(until: { self.waits.count == 2 })
+        XCTAssertEqual(Array(storage.completionProblems.keys), [lost.id])
+    }
+
+    /// The user is told to delete a region only if its map file is lost for good.
+    func testTheTextOfAProblemSaysWhatToDo() {
+        let full = "The missing map tiles cannot be added because the storage is full. "
+            + "Free some space, and OpenHiker tries again."
+        XCTAssertEqual(RegionCompleter.problem(CocoaError(.fileWriteOutOfSpace)), full)
+        XCTAssertEqual(RegionCompleter.problem(POSIXError(.ENOSPC)), full)
+        XCTAssertEqual(RegionCompleter.problem(TileStoreError.databaseError("", code: SQLITE_FULL)), full)
+
+        XCTAssertEqual(
+            RegionCompleter.problem(TileStoreError.fileNotFound("")),
+            "The map file of this region is missing. Delete the region and download it again."
+        )
+        for code in [SQLITE_CORRUPT, SQLITE_NOTADB] {
+            XCTAssertEqual(
+                RegionCompleter.problem(TileStoreError.databaseError("", code: code)),
+                "The map file of this region is damaged. Delete the region and download it again."
+            )
+        }
+        XCTAssertEqual(
+            RegionCompleter.problem(TileStoreError.databaseError("disk I/O error", code: SQLITE_IOERR)),
+            "The missing map tiles could not be added. OpenHiker tries again later. (Database error: disk I/O error)"
+        )
     }
 
     /// A server that asks for an hour is left alone, for the other regions too.

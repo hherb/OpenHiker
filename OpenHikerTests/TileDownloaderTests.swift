@@ -878,6 +878,32 @@ final class TileDownloaderTests: XCTestCase {
         XCTAssertEqual(StubTileServer.requests, [])
     }
 
+    /// The error of a damaged region file says so, whichever part is damaged (#150). Else the
+    /// user could not be told to delete the region.
+    func testCompletingADamagedRegionSaysThatItIsDamaged() async throws {
+        let first = try await downloadWithTwoGaps()
+        let listed = region(first, 0...1)
+        let intact = try Data(contentsOf: first.fileURL)
+        let pageSize = Int(intact[16]) << 8 + Int(intact[17])
+        let garbage = Data(repeating: 0x5A, count: pageSize)
+        let damagedFiles = [
+            "header": garbage + intact.dropFirst(pageSize),
+            "pages": intact.prefix(pageSize) + Data(repeating: 0x5A, count: intact.count - pageSize),
+            "empty": Data()
+        ]
+        var problems: [String: String] = [:]
+        for (part, data) in damagedFiles {
+            try data.write(to: first.fileURL)
+            let error = await errorThrown {
+                try await makeDownloader().completeRegion(listed, fileURL: first.fileURL)
+            }
+            problems[part] = await RegionCompleter.problem(try XCTUnwrap(error))
+        }
+        let damaged = "The map file of this region is damaged. Delete the region and download it again."
+        XCTAssertEqual(problems, ["header": damaged, "pages": damaged, "empty": damaged])
+        XCTAssertEqual(StubTileServer.requests, [])
+    }
+
     /// The user's download comes first; the completion goes on at its next attempt.
     func testACompletionGivesWayToADownload() async throws {
         let first = try await downloadWithTwoGaps()

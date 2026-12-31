@@ -117,6 +117,20 @@ class RegionListViewModelTest {
     }
 
     @Test
+    fun `a completion problem reaches its display item and goes away again`() = runTest(testDispatcher) {
+        fakeDataSource.setRegions(listOf(regionA, regionB))
+        viewModel = createViewModel()
+
+        fakeDataSource.completionProblems.value = mapOf("region-b" to "The storage is full.")
+        advanceUntilIdle()
+        assertEquals(listOf(null, "The storage is full."), viewModel.displayItems.value.map { it.completionProblem })
+
+        fakeDataSource.completionProblems.value = emptyMap()
+        advanceUntilIdle()
+        assertEquals(listOf(null, null), viewModel.displayItems.value.map { it.completionProblem })
+    }
+
+    @Test
     fun `initial state has zero total storage`() = runTest(testDispatcher) {
         viewModel = createViewModel()
         advanceUntilIdle()

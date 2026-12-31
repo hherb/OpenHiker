@@ -45,6 +45,12 @@ interface RegionDataSource {
     val loadError: StateFlow<String?>
 
     /**
+     * Why regions could not be completed because of a problem on this device, such as a full
+     * disk, by region id. Shown in place of [RegionMetadata.missingTilesNote].
+     */
+    val completionProblems: StateFlow<Map<String, String>>
+
+    /**
      * Loads all region metadata from disk into the [regions] StateFlow.
      *
      * Never throws: a failure is published in [loadError].

@@ -32,9 +32,10 @@ private const val TAG = "TileStore"
 /**
  * Errors that can occur during MBTiles tile operations.
  */
-sealed class TileStoreError(message: String) : Exception(message) {
+sealed class TileStoreError(message: String, cause: Throwable? = null) : Exception(message, cause) {
     class DatabaseNotOpen : TileStoreError("MBTiles database is not open")
-    class DatabaseError(detail: String) : TileStoreError("MBTiles error: $detail")
+    class DatabaseError(detail: String, cause: Throwable? = null) :
+        TileStoreError("MBTiles error: $detail", cause)
     class TileNotFound : TileStoreError("Tile not found in database")
     class FileNotFound(path: String) : TileStoreError("MBTiles file not found: $path")
 }
@@ -108,7 +109,7 @@ class TileStore(private val path: String) : Closeable {
             ) { Log.e(TAG, "Region tile file is damaged: $path") }
             metadata = loadMetadata()
         } catch (e: Exception) {
-            throw TileStoreError.DatabaseError(e.message ?: "Failed to open database")
+            throw TileStoreError.DatabaseError(e.message ?: "Failed to open database", e)
         }
     }
 

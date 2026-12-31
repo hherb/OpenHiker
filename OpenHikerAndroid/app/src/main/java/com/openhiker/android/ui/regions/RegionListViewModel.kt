@@ -49,12 +49,15 @@ import javax.inject.Inject
  * @property fileSizeBytes Size of the MBTiles file on disk.
  * @property fileSizeFormatted Human-readable file size.
  * @property areaKm2 Approximate area in square kilometres.
+ * @property completionProblem Why the region's missing tiles cannot be added and what to do
+ *   about it, or null if nothing is known to be wrong.
  */
 data class RegionDisplayItem(
     val metadata: RegionMetadata,
     val fileSizeBytes: Long,
     val fileSizeFormatted: String,
-    val areaKm2: Double
+    val areaKm2: Double,
+    val completionProblem: String? = null
 )
 
 /**
@@ -80,13 +83,13 @@ class RegionListViewModel @Inject constructor(
     /**
      * Precomputed display items for all regions, built on the IO dispatcher.
      *
-     * Automatically updates whenever the region list changes. The composable
+     * Automatically updates whenever the region list or a completion problem changes. The composable
      * observes this flow instead of calling a synchronous function during
      * composition, avoiding disk I/O on the main thread.
      */
-    val displayItems: StateFlow<List<RegionDisplayItem>> = regionRepository.regions
-        .map { regionList ->
-            regionList.map { metadata -> computeDisplayItem(metadata) }
+    val displayItems: StateFlow<List<RegionDisplayItem>> =
+        combine(regionRepository.regions, regionRepository.completionProblems) { regionList, problems ->
+            regionList.map { metadata -> computeDisplayItem(metadata, problems[metadata.id]) }
         }
         .flowOn(ioDispatcher)
         .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -142,16 +145,18 @@ class RegionListViewModel @Inject constructor(
      * flow which uses [flowOn] with [Dispatchers.IO]).
      *
      * @param metadata The region metadata.
+     * @param completionProblem Why the region's missing tiles cannot be added, or null.
      * @return A [RegionDisplayItem] with computed display fields.
      */
-    private fun computeDisplayItem(metadata: RegionMetadata): RegionDisplayItem {
+    private fun computeDisplayItem(metadata: RegionMetadata, completionProblem: String?): RegionDisplayItem {
         val mbtilesFile = File(regionRepository.mbtilesPath(metadata.id))
         val fileSize = if (mbtilesFile.exists()) mbtilesFile.length() else 0L
         return RegionDisplayItem(
             metadata = metadata,
             fileSizeBytes = fileSize,
             fileSizeFormatted = FormatUtils.formatBytes(fileSize),
-            areaKm2 = metadata.boundingBox.areaKm2
+            areaKm2 = metadata.boundingBox.areaKm2,
+            completionProblem = completionProblem
         )
     }
 

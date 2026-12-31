@@ -94,7 +94,7 @@ class WritableTileStore(private val path: String) : Closeable {
             // Pre-compile the insert statement for batch performance
             insertStatement = database.compileStatement(MbTilesSchema.INSERT_TILE)
         } catch (e: Exception) {
-            throw TileStoreError.DatabaseError(e.message ?: "Failed to create MBTiles database")
+            throw TileStoreError.DatabaseError(e.message ?: "Failed to create MBTiles database", e)
         }
     }
 
@@ -114,7 +114,7 @@ class WritableTileStore(private val path: String) : Closeable {
             db = database
             insertStatement = database.compileStatement(MbTilesSchema.INSERT_TILE)
         } catch (e: Exception) {
-            throw TileStoreError.DatabaseError(e.message ?: "Failed to open MBTiles database")
+            throw TileStoreError.DatabaseError(e.message ?: "Failed to open MBTiles database", e)
         }
     }
 

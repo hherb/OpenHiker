@@ -46,7 +46,9 @@ Click **Download** to begin. A progress overlay shows the percentage complete.
 A tile that fails because of the network or a busy server is asked for again up to three times. If some
 tiles still cannot be had, or the network is lost midway, the region is saved without them, and an alert
 says how many are missing and why. You do not have to download it again: OpenHiker keeps trying to get them
-while it is open, and the region list shows how many are still missing.
+while it is open, and the region list shows how many are still missing. If your device is the problem, the
+list says so instead, with what to do: free some space when the storage is full, or delete the region and
+download it again when its map file is missing or damaged.
 
 If no tile arrives at all, the download fails and an alert says why. Without a connection this can take up
 to five minutes. Start the download again when you are back online.

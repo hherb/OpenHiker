@@ -19,7 +19,9 @@ same code. watchOS downloads no tiles; it receives the completed region from the
 - A region with no tile left to get is sent to the watch again. The watch replaces its old copy, and a map that is
   on screen shows the new tiles. A region the watch asks for is completed too (#141).
 - The region list says how many tiles are missing and whether the app keeps trying while it is open or cannot get
-  them.
+  them. A problem on the device (full storage, a missing or damaged file) is shown in place of that, with what to
+  do about it (#150; `RegionCompleter.problem`, `RegionStorage.completionProblems`). It is kept in memory only,
+  until an attempt works; opening the app makes a new attempt.
 
 ## Checked in a simulator (iPhone 17, iOS 27.0), 2026-12-29
 
@@ -33,5 +35,6 @@ With the real OpenTopoMap server: a region with 4 of 18 tiles had all 18 twelve 
 - Region files made before PR #138 have damaged metadata. Their map source is unknown, so they are not completed.
 - Routing data that could not be built is not tried again, and a download the system kills midway is lost (#147).
 - Tiles the server refused are asked for again as long as others are pending, and a temporary 403 counts as final
-  (#149). A damaged file or a full disk is only logged (#150).
+  (#149).
+- With a full storage, each attempt fetches tiles it cannot keep (#154).
 - Returning to the app asks a failing server again at once, for each incomplete region (#153).
