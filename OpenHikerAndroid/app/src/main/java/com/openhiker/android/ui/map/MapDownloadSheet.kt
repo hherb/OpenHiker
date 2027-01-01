@@ -52,8 +52,9 @@ private const val AVERAGE_TILE_SIZE_BYTES = 30_000L
 /**
  * Bottom sheet content for configuring a map region download from the Navigate screen.
  *
- * Displays a region name field, zoom range slider, tile count and size estimate,
- * tile server selector, and download/cancel controls. Mirrors the layout of
+ * Displays a region name field, zoom range slider, tile count and size estimate (or
+ * why the area cannot be downloaded), tile server selector, and download/cancel
+ * controls. Mirrors the layout of
  * [com.openhiker.android.ui.regions.RegionSelectorScreen]'s bottom sheet but is
  * tailored for the "download what I see" workflow on the map screen.
  *

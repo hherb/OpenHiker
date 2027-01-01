@@ -114,9 +114,10 @@ class TileRangeTest {
 
     @Test
     fun `the limit counts the tiles of all zoom levels`() {
-        // The whole world has 87,381 tiles at zoom levels 0 to 8, and 262,144 more at level 9
-        assertNull(TileRange.downloadProblem(worldBox, 0..8))
-        val problem = TileRange.downloadProblem(worldBox, 0..9)
+        // 101,722 tiles at zoom levels 12 to 16, of which 76,032 at level 16
+        val box = BoundingBox(north = 47.9, south = 46.8, east = 12.1, west = 10.7)
+        assertNull(TileRange.downloadProblem(box, 16..16))
+        val problem = TileRange.downloadProblem(box, 12..16)
         assertTrue("$problem", problem!!.contains("too large"))
     }
 

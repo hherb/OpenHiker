@@ -324,23 +324,28 @@ final class TileDownloaderTests: XCTestCase {
             name: "Fiji", boundingBox: BoundingBox(north: -16, south: -17, east: 181, west: 179), zoomLevels: 1...2
         )
         for (area, reason) in [(request(0...9), "too large"), (acrossTheLine, "180°")] {
-            let error = await errorThrown { try await makeDownloader().downloadRegion(area) { _ in } }
+            let downloader = makeDownloader(minRequestInterval: .milliseconds(1))
+            let error = await errorThrown { try await downloader.downloadRegion(area) { _ in } }
             XCTAssertTrue(error?.localizedDescription.contains(reason) == true, "\(String(describing: error))")
         }
         XCTAssertEqual(StubTileServer.requests, [])
         XCTAssertFalse(FileManager.default.fileExists(atPath: tempDir.appendingPathComponent("regions").path))
     }
 
-    /// The limit counts the tiles of all zoom levels: the world has at most 87,381 at levels 0 to 8.
+    /// The limit counts the tiles of all zoom levels. Android tests the same area.
     func testAnAreaUpToTheLimitCanBeDownloaded() {
-        XCTAssertNil(request(0...8).boundingBox.downloadProblem(zoomLevels: 0...8))
+        // 101,722 tiles at zoom levels 12 to 16, of which 76,032 at level 16
+        let area = BoundingBox(north: 47.9, south: 46.8, east: 12.1, west: 10.7)
+        XCTAssertNil(area.downloadProblem(zoomLevels: 16...16))
+        XCTAssertTrue(area.downloadProblem(zoomLevels: 12...16)?.contains("too large") == true)
         let innsbruck = BoundingBox(north: 47.3, south: 47.2, east: 11.45, west: 11.35)
         XCTAssertNil(innsbruck.downloadProblem(zoomLevels: 12...16))
     }
 
-    /// Maps give the longitudes of an area across 180° wrapped, or counted on past 180°.
+    /// An area from a map counts its longitudes on past 180°; one around a point (a request from
+    /// the watch) has them wrapped. An area that ends at exactly 180° is refused too.
     func testAnAreaAcrossTheDateLineIsRecognised() {
-        for (west, east) in [(179.0, -179.0), (179, 181), (-181, -179)] {
+        for (west, east) in [(179.0, -179.0), (179, 181), (-181, -179), (179, 180)] {
             let area = BoundingBox(north: -16, south: -17, east: east, west: west)
             XCTAssertTrue(area.downloadProblem(zoomLevels: 12...16)?.contains("180°") == true, "\(west) to \(east)")
         }
@@ -834,6 +839,28 @@ final class TileDownloaderTests: XCTestCase {
         XCTAssertEqual(try open.getTile(TileCoordinate(x: 0, y: 0, z: 0)), StubTileServer.tile)
         XCTAssertEqual(try open.getTile(TileCoordinate(x: 0, y: 0, z: 1)), StubTileServer.tile)
         XCTAssertEqual(try tiles(in: first.fileURL).count, 5)
+    }
+
+    /// SQLite learns a moment late that its file was replaced, and reads the old one until then.
+    /// It is never told when a link is pointed at another file, so here that moment does not end.
+    func testATileIsFoundBeforeSQLiteKnowsThatItsFileWasReplaced() throws {
+        let added = TileCoordinate(x: 0, y: 0, z: 1)
+        let old = tempDir.appendingPathComponent("old"), new = tempDir.appendingPathComponent("new")
+        try WritableTileStore(path: old.path, metadata: [:]).close()
+        let store = try WritableTileStore(path: new.path, metadata: [:])
+        try store.insertTile(added, data: StubTileServer.tile)
+        store.close()
+        let link = tempDir.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: old)
+        let open = TileStore(path: link.path)
+        try open.open()
+        defer { open.close() }
+        XCTAssertThrowsError(try open.getTile(added))
+
+        try FileManager.default.removeItem(at: link)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: new)
+
+        XCTAssertEqual(try open.getTile(added), StubTileServer.tile)
     }
 
     /// If the app is ended while it writes, SQLite's journal stays behind. Played back into the

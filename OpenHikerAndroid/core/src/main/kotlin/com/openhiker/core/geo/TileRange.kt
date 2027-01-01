@@ -124,11 +124,11 @@ data class TileRange(
         const val MAX_DOWNLOAD_TILES = 100_000L
 
         /**
-         * Tells the user why an area cannot be downloaded as one region and what to do about it.
+         * Tells the user why an area cannot be downloaded as one region.
          *
          * @param boundingBox The area to download.
          * @param zoomLevels The zoom levels to download.
-         * @return One or two sentences, or null if the area can be downloaded.
+         * @return The reason and what to do about it, or null if the area can be downloaded.
          */
         fun downloadProblem(boundingBox: BoundingBox, zoomLevels: IntRange): String? {
             // Checked first: the tile ranges of such an area are wrong

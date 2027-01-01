@@ -535,8 +535,8 @@ struct RegionSelectorView: View {
 
     /// An info card shown when a region has been selected but not yet downloaded.
     ///
-    /// Displays the selected area size, estimated tile count, estimated download size,
-    /// and a "Download" button to open the configuration sheet.
+    /// Displays the selected area size, the estimated tile count and download size (or why the
+    /// area cannot be downloaded), and a "Download" button to open the configuration sheet.
     private var selectedRegionInfo: some View {
         VStack(spacing: 12) {
             let boundingBox = BoundingBox(
@@ -1179,7 +1179,7 @@ struct SelectionOverlay: View {
 /// - Choose the tile server (OpenTopoMap, CyclOSM, or OpenStreetMap)
 /// - Toggle contour line inclusion
 /// - Adjust minimum and maximum zoom levels via steppers
-/// - See estimated tile count and download size
+/// - See estimated tile count and download size, or why the area cannot be downloaded
 /// - Initiate the download
 struct DownloadConfigSheet: View {
     /// The map region to download tiles for.

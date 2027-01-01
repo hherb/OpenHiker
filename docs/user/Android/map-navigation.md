@@ -71,6 +71,9 @@ at 12–18. If the area is larger, or crosses the 180° line of longitude (for e
 so in place of the size estimate and does not download it. Choose a smaller area or a lower maximum zoom, or
 an area on one side of the line.
 
+Route planning needs trail data, which OpenHiker only gets for areas up to 10,000 km² (100 × 100 km). A
+larger region has the map only.
+
 ### During Download
 
 - A progress bar shows tiles downloaded and percentage

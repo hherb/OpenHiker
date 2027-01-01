@@ -283,6 +283,9 @@ struct TileRange: Codable, Sendable {
 /// Used throughout the app to define the geographic extent of a map region. Supports
 /// creating from explicit edges or from a center point and radius, and provides helpers
 /// for area estimation, tile range calculation, and containment tests.
+///
+/// Does not handle an area across 180° longitude: ``downloadProblem(zoomLevels:)`` refuses one
+/// for a region download.
 struct BoundingBox: Codable, Sendable, Equatable, Hashable {
     /// Maximum latitude (northern edge) in degrees
     let north: Double
@@ -398,10 +401,10 @@ struct BoundingBox: Codable, Sendable, Equatable, Hashable {
     /// zoom levels 12 to 16. Keep it the same as `MAX_DOWNLOAD_TILES` on Android.
     static let maxDownloadTiles = 100_000
 
-    /// Tells the user why this area cannot be downloaded as one region and what to do about it.
+    /// Tells the user why this area cannot be downloaded as one region.
     ///
     /// - Parameter zoomLevels: The zoom levels to download.
-    /// - Returns: One or two sentences, or `nil` if the area can be downloaded.
+    /// - Returns: The reason and what to do about it, or `nil` if the area can be downloaded.
     func downloadProblem(zoomLevels: ClosedRange<Int>) -> String? {
         // Checked first: the tile ranges of such an area are wrong. An eastern edge at exactly
         // 180° counts too, because `TileCoordinate` takes it for -180°.

@@ -71,6 +71,8 @@ enum TileStoreError: Error, LocalizedError {
 final class TileStore: @unchecked Sendable {
     /// The underlying SQLite database connection (nil when closed)
     private var db: OpaquePointer?
+    /// Tells the open file from one that replaced it, see ``currentFileID()``
+    private var openFileID: Int?
     /// File path to the MBTiles database
     private let path: String
     /// Serial dispatch queue ensuring thread-safe database access
@@ -128,6 +130,8 @@ final class TileStore: @unchecked Sendable {
             throw TileStoreError.fileNotFound(path)
         }
 
+        // Read before the file is opened: if it is replaced in between, it is opened once more
+        let fileID = currentFileID()
         var dbPointer: OpaquePointer?
         let result = sqlite3_open_v2(
             path,
@@ -143,9 +147,15 @@ final class TileStore: @unchecked Sendable {
         }
 
         self.db = db
+        openFileID = fileID
 
         // Load metadata
         self.metadata = try loadMetadata()
+    }
+
+    /// The file system's number of the file that is at ``path`` now, or `nil` if there is none.
+    private func currentFileID() -> Int? {
+        try? FileManager.default.attributesOfItem(atPath: path)[.systemFileNumber] as? Int
     }
 
     /// Close the database connection and release resources.
@@ -166,8 +176,9 @@ final class TileStore: @unchecked Sendable {
     /// y-coordinates internally (TMS flips the y-axis: `tmsY = 2^z - 1 - y`).
     ///
     /// The file of a region is replaced once more of its tiles have arrived. Apple's SQLite
-    /// refuses to read a file that was replaced while it was open, so after an error the file
-    /// is opened again and the tile read once more.
+    /// refuses to read a file that was replaced while it was open, but it learns of that a
+    /// moment late and reads the old file until then. So the file is opened again and the tile
+    /// read once more after an error, and when a tile is missing from a file that was replaced.
     ///
     /// - Parameter coordinate: The tile coordinate (in standard XYZ / slippy map convention).
     /// - Returns: The raw tile image data (typically PNG).
@@ -181,11 +192,14 @@ final class TileStore: @unchecked Sendable {
             do {
                 return try readTile(coordinate)
             } catch TileStoreError.databaseError {
-                let failed = db
-                try openDatabase()
-                sqlite3_close(failed)
-                return try readTile(coordinate)
+                // Opened again below
+            } catch TileStoreError.tileNotFound where currentFileID() != openFileID {
+                // Opened again below
             }
+            let replaced = db
+            try openDatabase()
+            sqlite3_close(replaced)
+            return try readTile(coordinate)
         }
     }
 
