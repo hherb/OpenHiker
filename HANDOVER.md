@@ -19,7 +19,7 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
   watch, periodic route sync, and a watchOS toolbar below the map.
 - **Android:** phases 1–5 merged (PRs #14, #20, #26, #33, #34). MapLibre offline maps, A* routing, navigation,
   history, waypoints, export, community routes, cloud-drive sync, settings. Last Android change: 2027-01-01
-  (the download screen's map can be moved and searched).
+  (opening the app leaves a failing tile server alone, #153).
 - **Android region download screen** (`RegionSelectorScreen`, found on a phone). Its map could not be moved: the
   overlay for drawing the area took every gesture, as any Compose sibling with a `pointerInput` does, even an
   idle one. The overlay now has one only after "Select Area", as on iOS, and until the drag ends (iOS: until
@@ -69,7 +69,10 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
   refused tiles (403, 404) do not count. Apple judges whole batches of 150: it asks for all tiles of a batch at
   once, so those that are given up come last, and a batch of which a tile was delivered resets the count. A
   completion asks for its tiles in random order, all zoom levels mixed, so a block of tiles the server always
-  fails for cannot keep the others from being asked for.
+  fails for cannot keep the others from being asked for. After such an end, opening the app starts no completion
+  for 15 minutes (#153): Apple waits out the rest (`RegionCompleter.serverRestEnd`), Android leaves the scheduled
+  work as it is (`isServerResting`). Tiles without an answer are the network's fault: Apple does not count them,
+  Android goes by the majority of the 36. An attempt still tries every region. Kept in memory only.
   Not covered: on Android an expired cached copy hides the server's wait (#151). A 2xx answer is a tile only if
   the server calls it an image (`Content-Type: image/…`) or it starts with the PNG signature (#142;
   `isTileImage` in `NetworkModule.kt`, same rule as Apple's `TileDownloader.isTileImage`). Any other one, such
@@ -315,24 +318,25 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
 - **Waypoint categories** are stored as the shared raw value (`waterSource`) on all platforms. Android's
   Room DB v2 migrates v1 rows that held the enum name. Read stored strings with
   `WaypointCategory.fromStored`, which accepts both forms (#61).
-- **Last PRs:** #155 (Apple and Android #150), #152 (Apple and Android #145), #148 (incomplete
-  regions, Apple #141), #146 (Apple and Android #137), #144 (Apple and Android #142), #143 (Apple #140), #138 (Apple #135), #136 (Android #122), #134 (Android
-  #129), #131 (Apple #125), #127 (Android #123), #119 (Android shared tile lookup), #118 (Android parallel tile
-  download), #116 (#115), #114 (#112, #113), #111 (#110, #105 part 3), #109 (#107), #108 (Android #102), #106
-  (#104, #105 parts 1–2), #103 (Android #77, Apple #80), #101 (Android #100), #99 (Android #72), #97 (Apple #84,
-  #86), #96 (Android #95), #94 (Apple #91, #93), #92 (Apple #89), #88 (Apple #85), #83 (Apple #78, #81), #79
-  (Apple #75), #76 (Android #74), #73 (Android #68), #70 (#61 plus Android sync of saved routes and waypoints;
-  fixes #69), #67 (Android waypoint altitude, #65), #64 (Apple invalid altitudes, #63).
+- **Last PRs:** #160 (Apple and Android #153), #156 (Android region download map), #155 (Apple and Android
+  #150), #152 (Apple and Android #145), #148 (incomplete regions, Apple #141), #146 (Apple and Android #137),
+  #144 (Apple and Android #142), #143 (Apple #140), #138 (Apple #135), #136 (Android #122), #134 (Android
+  #129), #131 (Apple #125), #127 (Android #123), #119 (Android shared tile lookup), #118 (Android parallel
+  tile download), #116 (#115), #114 (#112, #113), #111 (#110, #105 part 3), #109 (#107), #108 (Android #102),
+  #106 (#104, #105 parts 1–2), #103 (Android #77, Apple #80), #101 (Android #100), #99 (Android #72), #97
+  (Apple #84, #86), #96 (Android #95), #94 (Apple #91, #93), #92 (Apple #89), #88 (Apple #85), #83 (Apple #78,
+  #81), #79 (Apple #75), #76 (Android #74), #73 (Android #68), #70 (#61 plus Android sync of saved routes and
+  waypoints; fixes #69), #67 (Android waypoint altitude, #65), #64 (Apple invalid altitudes, #63).
 - **User manuals** for all four platforms are in `docs/user/` (commit `0913fe4`).
 
-## Baseline (checked 2026-12-31; Xcode 27.3)
+## Baseline (checked 2027-01-01; Xcode 27.3)
 
 | Gate | Command (see `.claude/skills/nextsession/SKILL.md`) | Result |
 |---|---|---|
-| iOS tests (`OpenHikerTests`) | `xcodebuild test … -scheme OpenHiker` on `iPhone 17,OS=27.0` | **253/253 pass** (2026-12-31) |
-| watchOS build | `… -scheme 'OpenHiker Watch App'` on `Apple Watch Ultra 3 (49mm),OS=26.5` | builds (2026-12-31) |
-| macOS build | `… -scheme 'OpenHiker macOS' -destination 'platform=macOS'` | builds |
-| Android tests | `cd OpenHikerAndroid && ./gradlew test --continue` | all pass (`:core` 360/360, `:app` 385/385 per variant; 2027-01-01) |
+| iOS tests (`OpenHikerTests`) | `xcodebuild test … -scheme OpenHiker` on `iPhone 17,OS=27.0` | **257/257 pass** (2027-01-01) |
+| watchOS build | `… -scheme 'OpenHiker Watch App'` on `Apple Watch Ultra 3 (49mm),OS=26.5` | builds (2027-01-01) |
+| macOS build | `… -scheme 'OpenHiker macOS' -destination 'platform=macOS'` | builds (2027-01-01) |
+| Android tests | `cd OpenHikerAndroid && ./gradlew test --continue` | all pass (`:core` 360/360, `:app` 389/389 per variant; 2027-01-01) |
 
 The older destinations (iPhone 16 Pro, Apple Watch Ultra 2) only have old runtimes installed (iOS 18.4, watchOS
 11.x), and the iPhone 16 Pro run failed to find a destination (exit 70). CLAUDE.md and the skills now pin current
@@ -410,10 +414,15 @@ and WeatherKit framework build files kept Xcode-generated IDs (`6F81…`), not t
   and a temporary 403 counts as final. Needs a decision: a table of refused tiles in the region's MBTiles file
   changes the file that is also sent to the watch and to other devices.
 - #151: Android region download: an expired cached copy hides the server's 429 or 5xx and counts as delivered.
-- #153: Android and Apple region completion: returning to the app asks a failing server again at once, for each
-  incomplete region. No open decision; a good next slice.
 - #154: Apple region completion: with a full disk, each attempt fetches tiles it cannot keep. A check of the free
   space needs a privacy manifest (`PrivacyInfo.xcprivacy`), which the project does not have.
+- #157: Android region download: very large areas overflow the tile count, and areas across 180° get a negative
+  one. A good next slice; needs a decision on the largest area allowed (Apple has no limit either).
+- #158: Android: the privacy policy and store text leave out most network services.
+- #159: Android region download screen: too little map in landscape.
+- #161: Region completion: Android forgets a map server's pause when a download from another server starts, and a
+  short pause holds back opening the app for about a minute only.
+- #162: The region list does not say why missing tiles could not be fetched.
 - #23: Android service and ViewModel test coverage. Pattern for a ViewModel whose collaborators need a
   Context: an `internal` constructor that takes their flows and functions, and an `@Inject` constructor
   that passes them in (`SyncStatusViewModel`, tested in `SyncStatusViewModelTest`). Register test

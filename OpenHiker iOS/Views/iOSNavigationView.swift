@@ -574,6 +574,8 @@ struct iOSNavigationView: View {
                     }
                 }
 
+                RegionCompleter.shared.tilesFetched(download)
+
                 // Build routing graph if requested (default: true)
                 var routingDataBuilt = false
                 if request.includeRoutingData {
