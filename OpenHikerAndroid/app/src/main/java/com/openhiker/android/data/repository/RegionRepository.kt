@@ -193,7 +193,7 @@ class RegionRepository internal constructor(
     /**
      * Records how many tiles a region has after more of them were fetched.
      *
-     * This also ends the region's entry in [completionProblems].
+     * This also replaces the region's entry in [completionProblems], or ends it.
      *
      * Only the tile counts of the stored region change, so a rename made meanwhile stays,
      * and a region deleted meanwhile is not listed again.
@@ -206,26 +206,32 @@ class RegionRepository internal constructor(
      * @param pendingTiles How many missing tiles are worth another try.
      * @param newFile The file with the added tiles, or null if none was added. It is left
      *   where it is if the region is not listed any more.
+     * @param problem Why tiles are still missing, for the user, or null if there is nothing to tell.
      * @throws IOException As for [save], or if the file cannot be replaced.
      */
-    suspend fun updateTiles(regionId: String, tileCount: Int, pendingTiles: Int, newFile: File? = null) =
-        withContext(Dispatchers.IO) {
-            update { list ->
-                if (newFile != null && list.any { it.id == regionId } &&
-                    !newFile.renameTo(File(mbtilesPath(regionId)))
-                ) {
-                    throw IOException("Cannot replace the tile file of region $regionId")
-                }
-                list.map { region ->
-                    if (region.id == regionId) {
-                        region.copy(tileCount = tileCount, pendingTiles = pendingTiles)
-                    } else {
-                        region
-                    }
+    suspend fun updateTiles(
+        regionId: String,
+        tileCount: Int,
+        pendingTiles: Int,
+        newFile: File? = null,
+        problem: String? = null
+    ) = withContext(Dispatchers.IO) {
+        update { list ->
+            if (newFile != null && list.any { it.id == regionId } &&
+                !newFile.renameTo(File(mbtilesPath(regionId)))
+            ) {
+                throw IOException("Cannot replace the tile file of region $regionId")
+            }
+            list.map { region ->
+                if (region.id == regionId) {
+                    region.copy(tileCount = tileCount, pendingTiles = pendingTiles)
+                } else {
+                    region
                 }
             }
-            _completionProblems.update { it - regionId }
         }
+        _completionProblems.update { if (problem == null) it - regionId else it + (regionId to problem) }
+    }
 
     /**
      * Deletes a region: removes metadata, MBTiles file, and routing database.

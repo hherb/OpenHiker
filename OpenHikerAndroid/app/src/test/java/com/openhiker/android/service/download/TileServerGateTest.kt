@@ -85,9 +85,14 @@ class TileServerGateTest {
     fun `the gate is paused until the pause is over`() = runTest {
         val gate = gate()
         assertFalse(gate.isPaused)
+        assertEquals(0, gate.pauseLeftMs)
         gate.pause(1_000)
         assertTrue(gate.isPaused)
-        delay(1_000)
+        delay(400)
+        assertEquals(600, gate.pauseLeftMs)
+        delay(600)
         assertFalse(gate.isPaused)
+        delay(1)
+        assertEquals(0, gate.pauseLeftMs)
     }
 }

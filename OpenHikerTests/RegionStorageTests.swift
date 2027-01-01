@@ -411,6 +411,10 @@ final class RegionStorageTests: XCTestCase {
         XCTAssertEqual(
             listed.missingTilesNote, "7 map tiles are missing. OpenHiker keeps trying to get them while it is open."
         )
+        XCTAssertEqual(
+            listed.missingTilesNote(cause: "The server is busy."),
+            "7 map tiles are missing. The server is busy. OpenHiker keeps trying to get them while it is open."
+        )
     }
 
     /// A delete removes the region's map file and routing database, and no other region's.

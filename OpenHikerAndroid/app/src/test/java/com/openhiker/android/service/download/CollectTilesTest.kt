@@ -28,6 +28,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -118,9 +119,27 @@ class CollectTilesTest {
                 else -> TileFetch.Missing(busy, endsDownload = true)
             }
         }
-        assertEquals(TileCollection(stored = 50, failed = 101, pending = 91, failure = busy), result)
+        assertEquals(
+            TileCollection(stored = 50, failed = 101, pending = 91, failure = busy, endedByServer = true), result
+        )
         assertEquals(50, batches.flatten().size)
         assertTrue("${fetched.size} tiles asked for", fetched.size <= 60 - localTiles.size + 4)
+    }
+
+    @Test
+    fun `a completion that gives way to a download was not ended by the server`() = runTest {
+        val result = collect { TileFetch.Missing(INTERRUPTED, endsDownload = true) }
+        assertFalse(result.endedByServer)
+        assertNull(result.pendingCause)
+    }
+
+    @Test
+    fun `the region list names a reason only if it holds for the pending tiles`() {
+        fun collection(failure: TileFailure?) =
+            TileCollection(stored = 1, failed = 5, pending = 2, failure = failure)
+        assertEquals("Busy.", collection(busy).pendingCause)
+        assertNull(collection(refused).pendingCause)
+        assertNull(collection(null).pendingCause)
     }
 
     // --- a server that only fails (#145) ---
@@ -132,7 +151,7 @@ class CollectTilesTest {
             TileFetch.Missing(busy)
         }
         assertEquals(
-            TileCollection(stored = 3, failed = 148, pending = 148, failure = busy, serverFailed = true), result
+            TileCollection(stored = 3, failed = 148, pending = 148, failure = busy, endedByServer = true), result
         )
         assertEquals(36, fetched.size)
     }
@@ -154,11 +173,11 @@ class CollectTilesTest {
         val lastAsked = (tiles - localTiles)[35]
         val overloaded = collect { TileFetch.Missing(if (it == lastAsked) noAnswer else busy) }
         assertEquals(noAnswer, overloaded.failure)
-        assertTrue(overloaded.serverFailed)
+        assertTrue(overloaded.endedByServer)
 
         val offline = collect { TileFetch.Missing(if (it == lastAsked) busy else noAnswer) }
         assertEquals(busy, offline.failure)
-        assertFalse(offline.serverFailed)
+        assertFalse(offline.endedByServer)
     }
 
     @Test

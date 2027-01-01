@@ -62,7 +62,13 @@ struct Region: Identifiable, Codable, Sendable, Hashable {
 
     /// Tells the user that tiles are missing and whether the app tries to get them, or `nil`
     /// if the region has them all.
-    var missingTilesNote: String? {
+    var missingTilesNote: String? { missingTilesNote(cause: nil) }
+
+    /// ``missingTilesNote`` with the reason why the last attempt did not get the tiles (#162).
+    ///
+    /// - Parameter cause: The reason, as a sentence, or `nil` if it is not known. Left out if
+    ///   the app does not try again.
+    func missingTilesNote(cause: String?) -> String? {
         guard tilesToFetch > 0 else {
             let refused = boundingBox.estimateTileCount(zoomLevels: zoomLevels) - tileCount
             guard refused > 0 else { return nil }
@@ -71,7 +77,8 @@ struct Region: Identifiable, Codable, Sendable, Hashable {
                 : "\(refused) map tiles are missing and cannot be downloaded."
         }
         let count = tilesToFetch == 1 ? "1 map tile is missing." : "\(tilesToFetch) map tiles are missing."
-        return "\(count) OpenHiker keeps trying to get \(tilesToFetch == 1 ? "it" : "them") while it is open."
+        let goesOn = "OpenHiker keeps trying to get \(tilesToFetch == 1 ? "it" : "them") while it is open."
+        return [count, cause, goesOn].compactMap { $0 }.joined(separator: " ")
     }
 
     /// The filename for the MBTiles database, derived from the region's UUID.

@@ -18,15 +18,17 @@ none. Before this change the holes stayed until the user deleted the region and 
   (`RegionRepository.updateTiles`). A write to the file itself could crash the app: MapLibre reads an open
   offline map with an SQLite of its own, which does not see the locks of Android's. Each batch is kept, also if
   the attempt is cancelled. It gives way to a download the user starts, stops if the region is deleted, and waits
-  out a pause the server asked for as long as the app's process lives.
+  out the longest pause a server asked for as long as the app's process lives (`ServerRest`, #161).
 - `RegionCompletionWorker` runs it in the background, only with a network: when the app is opened
   (`MainActivity.onStart`), 15 minutes after an incomplete download, and then at growing intervals (up to 5
   hours) until nothing is left to get. It survives a restart of the app or the device. Opening the app does not
   interrupt a running attempt.
 - A server that fails tile after tile (#145) is not asked again just because the app is opened: for 15 minutes the
-  scheduled attempt stays as it is, its growing interval included (#153; `isServerResting`). This does not apply if
-  half or more of these tiles got no answer, since the network may be back.
-- The Regions tab says how many tiles are missing and whether the app keeps trying or cannot get them.
+  scheduled attempt stays as it is, its growing interval included (#153; `ServerRest.isResting`). This does not
+  apply if half or more of these tiles got no answer, since the network may be back. It does apply if the server
+  ended the requests by asking for a pause, however short (#161).
+- The Regions tab says how many tiles are missing and whether the app keeps trying or cannot get them. After an
+  attempt it also says why the pending ones are still missing (#162; `TileCollection.pendingCause`).
 - A problem on the device that keeps a region from being completed (full storage, a missing or damaged file) is
   shown in the Regions tab in place of that note, with what to do about it (#150; `completionProblem`,
   `RegionRepository.completionProblems`). It is kept in memory only, until an attempt works.
@@ -46,13 +48,15 @@ the network midway kept its finished batches.
 ## Left open
 
 - `completeRegions` has no unit test, the random order of the missing tiles (#145) included: it needs Android
-  SQLite (#120). The pure parts are tested in `CollectTilesTest`, `TileRetryTest`, `RegionRepositoryTest` and
-  `RegionTilesToFetchTest`.
+  SQLite (#120). The pure parts are tested in `CollectTilesTest`, `TileRetryTest`, `RegionRepositoryTest`,
+  `RegionTilesToFetchTest` and `ServerRestTest`.
 - Routing data that could not be built is not tried again, and a download the system kills midway is lost (#147).
 - Tiles the server refused are asked for again as long as others are pending, and a temporary 403 counts as final
   (#149).
 - A problem on the device is forgotten when the app's process ends, and an attempt needs a network. So without
-  one, a restarted app says again that it keeps trying.
+  one, a restarted app says again that it keeps trying. The reason for missing tiles is forgotten too. It is
+  not shown at all if most tiles were refused for good and no failure ended the attempt: the service reports only
+  the most frequent reason, which does not hold for the pending tiles.
 - An attempt still tries each incomplete region, even if the server failed for the one before. Otherwise a region
   whose tiles the server always fails for would keep the others from being completed.
 - That a server failed is forgotten when the app's process ends. It is also not noticed when fewer than 36 tiles are
