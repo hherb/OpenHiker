@@ -23,6 +23,7 @@ import com.openhiker.core.model.TileServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -57,7 +58,7 @@ class RegionSelectorUiStateTest {
     @Test
     fun `default state has zero tile count`() {
         val state = RegionSelectorUiState()
-        assertEquals(0, state.estimatedTileCount)
+        assertEquals(0L, state.estimatedTileCount)
     }
 
     @Test
@@ -106,6 +107,19 @@ class RegionSelectorUiStateTest {
         assertTrue("Expected GB format, got $formatted", formatted.endsWith("GB"))
     }
 
+    // ── downloadProblem ───────────────────────────────────────
+
+    @Test
+    fun `an area that is too large can be downloaded with fewer zoom levels`() {
+        assertNull(RegionSelectorUiState().downloadProblem)
+
+        // About 100 km x 100 km
+        val bounds = BoundingBox(north = 47.7, south = 46.8, east = 12.0, west = 10.7)
+        val state = RegionSelectorUiState(selectedBounds = bounds, minZoom = 12, maxZoom = 18)
+        assertNotNull(state.downloadProblem)
+        assertNull(state.copy(maxZoom = 16).downloadProblem)
+    }
+
     // ── Copy mutations ────────────────────────────────────────
 
     @Test
@@ -122,7 +136,7 @@ class RegionSelectorUiStateTest {
         assertEquals(14, updated.minZoom)
         assertEquals(18, updated.maxZoom)
         assertEquals(bbox, updated.selectedBounds)
-        assertEquals(500, updated.estimatedTileCount)
+        assertEquals(500L, updated.estimatedTileCount)
     }
 
     @Test

@@ -20,6 +20,7 @@ package com.openhiker.core.geo
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -33,10 +34,12 @@ class TileRangeTest {
         west = 11.35
     )
 
+    private val worldBox = BoundingBox(north = 85.0511, south = -85.0511, east = 180.0, west = -180.0)
+
     @Test
     fun `tileCount matches allTiles size`() {
         val range = TileRange.fromBoundingBox(innsbruckBox, 14)
-        assertEquals(range.tileCount, range.allTiles().size)
+        assertEquals(range.tileCount, range.allTiles().size.toLong())
     }
 
     @Test
@@ -96,5 +99,35 @@ class TileRangeTest {
         val count = TileRange.estimateTileCount(innsbruckBox, 12..16)
         assertTrue("Count should be > 100, got $count", count > 100)
         assertTrue("Count should be < 50000, got $count", count < 50000)
+    }
+
+    @Test
+    fun `estimateTileCount of the whole world does not overflow`() {
+        // 4^12 + 4^13 + 4^14 + 4^15 + 4^16
+        assertEquals(5_721_030_656L, TileRange.estimateTileCount(worldBox, 12..16))
+    }
+
+    @Test
+    fun `an area of hiking size can be downloaded`() {
+        assertNull(TileRange.downloadProblem(innsbruckBox, 12..16))
+    }
+
+    @Test
+    fun `the limit counts the tiles of all zoom levels`() {
+        // The whole world has 87,381 tiles at zoom levels 0 to 8, and 262,144 more at level 9
+        assertNull(TileRange.downloadProblem(worldBox, 0..8))
+        val problem = TileRange.downloadProblem(worldBox, 0..9)
+        assertTrue("$problem", problem!!.contains("too large"))
+    }
+
+    @Test
+    fun `an area across 180 degrees cannot be downloaded`() {
+        // Longitudes as a map returns them: wrapped, or counted on past 180 degrees
+        val longitudes = listOf(179.0 to -179.0, 179.0 to 181.0, -181.0 to -179.0)
+        for ((west, east) in longitudes) {
+            val box = BoundingBox(north = -16.0, south = -17.0, east = east, west = west)
+            val problem = TileRange.downloadProblem(box, 12..16)
+            assertTrue("$west to $east: $problem", problem.orEmpty().contains("180°"))
+        }
     }
 }

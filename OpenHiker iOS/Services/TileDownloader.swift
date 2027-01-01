@@ -74,11 +74,17 @@ enum TileDownloadError: Error, LocalizedError {
     /// see ``RegionTileDownload/serverFailed``.
     case noTiles(total: Int, reason: String, serverWait: TimeInterval, serverFailed: Bool)
 
+    /// The area cannot be downloaded as one region. `reason` tells the user why, see
+    /// ``BoundingBox/downloadProblem(zoomLevels:)``.
+    case areaNotAllowed(reason: String)
+
     /// The sentence shown to the user in the "Download Failed" alert.
     var errorDescription: String? {
         switch self {
         case .noTiles(let total, let reason, _, _):
             return "None of the \(total) map tiles could be downloaded. \(reason)"
+        case .areaNotAllowed(let reason):
+            return reason
         }
     }
 }
@@ -472,6 +478,8 @@ actor TileDownloader {
     /// the network is gone (see ``addTiles(_:from:to:for:)``), only cached tiles are added from
     /// then on.
     ///
+    /// An area that is too large or crosses 180° longitude is refused before any request.
+    ///
     /// The download fails if it gets no tile at all. A download that fails or is cancelled
     /// deletes its file; the tiles it fetched stay in the cache, so the next download does not
     /// fetch them again.
@@ -492,6 +500,10 @@ actor TileDownloader {
     ) async throws -> RegionTileDownload {
         Self.runningDownloads.withLock { $0 += 1 }
         defer { Self.runningDownloads.withLock { $0 -= 1 } }
+
+        if let problem = request.boundingBox.downloadProblem(zoomLevels: request.zoomLevels) {
+            throw TileDownloadError.areaNotAllowed(reason: problem)
+        }
 
         let regionId = UUID()
         let levels = Self.allTiles(of: request.boundingBox, zoomLevels: request.zoomLevels)

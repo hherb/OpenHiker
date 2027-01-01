@@ -43,6 +43,11 @@ A **side panel** (300pt wide) appears with download options:
 
 Click **Download** to begin. A progress overlay shows the percentage complete.
 
+A region can have up to 100,000 map tiles: about 110 × 110 km in the Alps at zoom levels 12–16, or 28 × 28 km
+at 12–18. If the area is larger, or crosses the 180° line of longitude (for example in Fiji), OpenHiker says
+so in place of the size estimate and does not download it. Choose a smaller area or a lower maximum zoom, or
+an area on one side of the line.
+
 A tile that fails because of the network or a busy server is asked for again up to three times. If some
 tiles still cannot be had, or the network is lost midway, the region is saved without them, and an alert
 says how many are missing and why. You do not have to download it again: OpenHiker keeps trying to get them

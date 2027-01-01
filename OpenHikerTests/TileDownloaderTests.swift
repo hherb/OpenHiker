@@ -317,6 +317,35 @@ final class TileDownloaderTests: XCTestCase {
         XCTAssertEqual(StubTileServer.requests.filter { $0.hasPrefix("/2/") }, [])
     }
 
+    /// An area that is too large, or lies across 180° longitude, fails before any tile is asked
+    /// for and leaves no file behind (#157).
+    func testAnAreaThatCannotBeDownloadedIsRefused() async throws {
+        let acrossTheLine = RegionSelectionRequest(
+            name: "Fiji", boundingBox: BoundingBox(north: -16, south: -17, east: 181, west: 179), zoomLevels: 1...2
+        )
+        for (area, reason) in [(request(0...9), "too large"), (acrossTheLine, "180°")] {
+            let error = await errorThrown { try await makeDownloader().downloadRegion(area) { _ in } }
+            XCTAssertTrue(error?.localizedDescription.contains(reason) == true, "\(String(describing: error))")
+        }
+        XCTAssertEqual(StubTileServer.requests, [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempDir.appendingPathComponent("regions").path))
+    }
+
+    /// The limit counts the tiles of all zoom levels: the world has at most 87,381 at levels 0 to 8.
+    func testAnAreaUpToTheLimitCanBeDownloaded() {
+        XCTAssertNil(request(0...8).boundingBox.downloadProblem(zoomLevels: 0...8))
+        let innsbruck = BoundingBox(north: 47.3, south: 47.2, east: 11.45, west: 11.35)
+        XCTAssertNil(innsbruck.downloadProblem(zoomLevels: 12...16))
+    }
+
+    /// Maps give the longitudes of an area across 180° wrapped, or counted on past 180°.
+    func testAnAreaAcrossTheDateLineIsRecognised() {
+        for (west, east) in [(179.0, -179.0), (179, 181), (-181, -179)] {
+            let area = BoundingBox(north: -16, south: -17, east: east, west: west)
+            XCTAssertTrue(area.downloadProblem(zoomLevels: 12...16)?.contains("180°") == true, "\(west) to \(east)")
+        }
+    }
+
     /// A server that asks for fewer requests without naming a time is left alone for a while,
     /// also after a download that failed because of it.
     func testAPauseWithoutATimeStillLeavesTheServerAlone() async throws {

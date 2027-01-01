@@ -33,6 +33,7 @@ import com.openhiker.android.service.routing.RoutingGraphBuilder
 import com.openhiker.android.util.mapConcurrently
 import com.openhiker.core.geo.BoundingBox
 import com.openhiker.core.geo.TileCoordinate
+import com.openhiker.core.geo.TileRange
 import com.openhiker.core.model.DownloadStatus
 import com.openhiker.core.model.RegionDownloadProgress
 import com.openhiker.core.model.RegionMetadata
@@ -562,11 +563,11 @@ class TileDownloadService @Inject constructor(
      * all tiles within the bounding box across the specified zoom levels,
      * and saves the region metadata on completion.
      *
-     * Fails before any tile is fetched if the region list cannot be read, and fails if
-     * the finished region cannot be added to the list. The region's files are removed in
-     * both cases, and when the download is cancelled. A cancel that arrives while the
-     * finished region is being added to the list comes too late: the region is kept (see
-     * [listFinishedRegion]).
+     * Fails before any tile is fetched if the area is too large or crosses 180° longitude, or
+     * if the region list cannot be read, and fails if the finished region cannot be added to
+     * the list. The region's files are removed then, and when the download is cancelled. A
+     * cancel that arrives while the finished region is being added to the list comes too late:
+     * the region is kept (see [listFinishedRegion]).
      *
      * @param name Display name for the region.
      * @param boundingBox Geographic extent to download.
@@ -589,6 +590,7 @@ class TileDownloadService @Inject constructor(
 
         val store = WritableTileStore(mbtilesPath)
         try {
+            TileRange.downloadProblem(boundingBox, minZoom..maxZoom)?.let { throw IOException(it) }
             // Fail before any tile is fetched if the region list cannot be read: save()
             // would refuse to add the finished region
             regionRepository.loadAll()

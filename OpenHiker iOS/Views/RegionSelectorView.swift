@@ -556,10 +556,17 @@ struct RegionSelectorView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
-                    let tileCount = boundingBox.estimateTileCount(zoomLevels: minZoom...maxZoom)
-                    Text("~\(tileCount) tiles • ~\(estimatedSize(tileCount: tileCount))")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                    // "Download" stays enabled: fewer zoom levels can be chosen in the sheet it opens
+                    if let problem = boundingBox.downloadProblem(zoomLevels: minZoom...maxZoom) {
+                        Text(problem)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    } else {
+                        let tileCount = boundingBox.estimateTileCount(zoomLevels: minZoom...maxZoom)
+                        Text("~\(tileCount) tiles • ~\(estimatedSize(tileCount: tileCount))")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
                 }
 
                 Spacer()
@@ -1211,6 +1218,11 @@ struct DownloadConfigSheet: View {
         boundingBox.estimateTileCount(zoomLevels: minZoom...maxZoom)
     }
 
+    /// Why the area cannot be downloaded with the current zoom range, or `nil` if it can.
+    private var downloadProblem: String? {
+        boundingBox.downloadProblem(zoomLevels: minZoom...maxZoom)
+    }
+
     /// A human-readable description of the selected tile server.
     private var serverDescription: String {
         switch selectedServer {
@@ -1250,13 +1262,19 @@ struct DownloadConfigSheet: View {
                     Stepper("Min Zoom: \(minZoom)", value: $minZoom, in: 8...maxZoom)
                     Stepper("Max Zoom: \(maxZoom)", value: $maxZoom, in: minZoom...18)
 
-                    HStack {
-                        Text("~\(estimatedTiles) tiles")
-                        Spacer()
-                        Text("~\(ByteCountFormatter.string(fromByteCount: Int64(estimatedTiles) * 15_000, countStyle: .file))")
+                    if let downloadProblem {
+                        Text(downloadProblem)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    } else {
+                        HStack {
+                            Text("~\(estimatedTiles) tiles")
+                            Spacer()
+                            Text("~\(ByteCountFormatter.string(fromByteCount: Int64(estimatedTiles) * 15_000, countStyle: .file))")
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
                 } header: {
                     Text("Options")
                 } footer: {
@@ -1273,6 +1291,7 @@ struct DownloadConfigSheet: View {
                         }
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(downloadProblem != nil)
                     .listRowBackground(Color.clear)
                 }
             }

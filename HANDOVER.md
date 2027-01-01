@@ -19,7 +19,12 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
   watch, periodic route sync, and a watchOS toolbar below the map.
 - **Android:** phases 1–5 merged (PRs #14, #20, #26, #33, #34). MapLibre offline maps, A* routing, navigation,
   history, waypoints, export, community routes, cloud-drive sync, settings. Last Android change: 2027-01-01
-  (opening the app leaves a failing tile server alone, #153).
+  (limit on the size of a region, #157).
+- **Largest region** (#157; Android, iOS, macOS): 100,000 map tiles, and no area across 180° longitude. The
+  limit was decided on 2027-01-01. The rule and its texts are in `downloadProblem` (`BoundingBox` in Swift,
+  `TileRange` in Kotlin). `downloadRegion` enforces it, and the download screens show the reason and disable the
+  button. Regions that are already listed are not checked: a larger one is still completed. Checked on the
+  Android emulator at the 180° line; the iOS and macOS screens were only built.
 - **Android region download screen** (`RegionSelectorScreen`, found on a phone). Its map could not be moved: the
   overlay for drawing the area took every gesture, as any Compose sibling with a `pointerInput` does, even an
   idle one. The overlay now has one only after "Select Area", as on iOS, and until the drag ends (iOS: until
@@ -27,8 +32,8 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
   phone is rotated, does not rotate or tilt itself, and the drawn area follows it. The place search uses the
   phone's `Geocoder` (`findPlaces`, `service/location/PlaceSearch.kt`), and its field is hidden on a phone without
   one; iOS and macOS use MapKit. The gestures have no automated test. Scrolling, double-tap zoom and drawing were
-  checked on a phone; rotating it and the search without a network on an emulator; pinch zoom was not. Open: very
-  large areas and those across 180° (#157), landscape (#159), and the privacy texts (#158).
+  checked on a phone; rotating it and the search without a network on an emulator; pinch zoom was not. Open: landscape
+  (#159) and the privacy texts (#158).
 - **Incomplete regions complete themselves** (Android, iOS, macOS). A download keeps the tiles it got, and the
   app adds the missing ones later under the same region id. `pendingTiles` in the region list counts the missing
   tiles worth another try (not those refused for good); null means an older region whose file is checked once.
@@ -318,7 +323,7 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
 - **Waypoint categories** are stored as the shared raw value (`waterSource`) on all platforms. Android's
   Room DB v2 migrates v1 rows that held the enum name. Read stored strings with
   `WaypointCategory.fromStored`, which accepts both forms (#61).
-- **Last PRs:** #160 (Apple and Android #153), #156 (Android region download map), #155 (Apple and Android
+- **Last PRs:** #163 (Apple and Android #157), #160 (Apple and Android #153), #156 (Android region download map), #155 (Apple and Android
   #150), #152 (Apple and Android #145), #148 (incomplete regions, Apple #141), #146 (Apple and Android #137),
   #144 (Apple and Android #142), #143 (Apple #140), #138 (Apple #135), #136 (Android #122), #134 (Android
   #129), #131 (Apple #125), #127 (Android #123), #119 (Android shared tile lookup), #118 (Android parallel
@@ -333,10 +338,10 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
 
 | Gate | Command (see `.claude/skills/nextsession/SKILL.md`) | Result |
 |---|---|---|
-| iOS tests (`OpenHikerTests`) | `xcodebuild test … -scheme OpenHiker` on `iPhone 17,OS=27.0` | **257/257 pass** (2027-01-01) |
+| iOS tests (`OpenHikerTests`) | `xcodebuild test … -scheme OpenHiker` on `iPhone 17,OS=27.0` | **260/260 pass** (2027-01-01) |
 | watchOS build | `… -scheme 'OpenHiker Watch App'` on `Apple Watch Ultra 3 (49mm),OS=26.5` | builds (2027-01-01) |
 | macOS build | `… -scheme 'OpenHiker macOS' -destination 'platform=macOS'` | builds (2027-01-01) |
-| Android tests | `cd OpenHikerAndroid && ./gradlew test --continue` | all pass (`:core` 360/360, `:app` 389/389 per variant; 2027-01-01) |
+| Android tests | `cd OpenHikerAndroid && ./gradlew test --continue` | all pass (`:core` 364/364, `:app` 390/390 per variant; 2027-01-01) |
 
 The older destinations (iPhone 16 Pro, Apple Watch Ultra 2) only have old runtimes installed (iOS 18.4, watchOS
 11.x), and the iPhone 16 Pro run failed to find a destination (exit 70). CLAUDE.md and the skills now pin current
@@ -416,8 +421,6 @@ and WeatherKit framework build files kept Xcode-generated IDs (`6F81…`), not t
 - #151: Android region download: an expired cached copy hides the server's 429 or 5xx and counts as delivered.
 - #154: Apple region completion: with a full disk, each attempt fetches tiles it cannot keep. A check of the free
   space needs a privacy manifest (`PrivacyInfo.xcprivacy`), which the project does not have.
-- #157: Android region download: very large areas overflow the tile count, and areas across 180° get a negative
-  one. A good next slice; needs a decision on the largest area allowed (Apple has no limit either).
 - #158: Android: the privacy policy and store text leave out most network services.
 - #159: Android region download screen: too little map in landscape.
 - #161: Region completion: Android forgets a map server's pause when a download from another server starts, and a

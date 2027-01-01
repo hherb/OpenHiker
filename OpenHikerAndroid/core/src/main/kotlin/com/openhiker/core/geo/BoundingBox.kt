@@ -31,7 +31,7 @@ import kotlin.math.cos
  * struct for cross-platform region file compatibility.
  *
  * Note: Does not handle the antimeridian (180° longitude) crossing case.
- * All hiking regions are expected to be well within a single hemisphere.
+ * [TileRange.downloadProblem] refuses such an area for a region download.
  *
  * @property north Northern latitude boundary in degrees (-90 to +90).
  * @property south Southern latitude boundary in degrees (-90 to +90).

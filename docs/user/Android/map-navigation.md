@@ -64,6 +64,13 @@ Downloaded regions are shown as **blue-outlined polygons** on the map, so you ca
 4. Drag the sheet at the bottom up to set the name, the zoom levels and the tile server
 5. Tap **Download**, check the summary and tap **Download** again
 
+### Largest Area
+
+A region can have up to 100,000 map tiles: about 110 × 110 km in the Alps at zoom levels 12–16, or 28 × 28 km
+at 12–18. If the area is larger, or crosses the 180° line of longitude (for example in Fiji), OpenHiker says
+so in place of the size estimate and does not download it. Choose a smaller area or a lower maximum zoom, or
+an area on one side of the line.
+
 ### During Download
 
 - A progress bar shows tiles downloaded and percentage

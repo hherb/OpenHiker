@@ -595,6 +595,7 @@ private fun RegionSelectorSheet(
     onCancelDownload: () -> Unit,
     onNavigateBack: () -> Unit
 ) {
+    val downloadProblem = uiState.downloadProblem
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -655,12 +656,18 @@ private fun RegionSelectorSheet(
             Text(
                 text = when {
                     isSelecting -> "Drag on the map to draw the area"
+                    downloadProblem != null -> downloadProblem
                     uiState.selectedBounds != null -> "${uiState.estimatedTileCount} tiles"
                     else -> "Tap Select Area to choose what to download"
                 },
-                style = MaterialTheme.typography.bodyMedium
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (downloadProblem != null && !isSelecting) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    Color.Unspecified
+                }
             )
-            if (uiState.selectedBounds != null) {
+            if (uiState.selectedBounds != null && downloadProblem == null) {
                 Text(
                     text = "~${uiState.estimatedSizeFormatted}",
                     style = MaterialTheme.typography.bodyMedium,
@@ -766,7 +773,7 @@ private fun RegionSelectorSheet(
                 Button(
                     onClick = onDownloadClicked,
                     modifier = Modifier.fillMaxWidth(),
-                    enabled = uiState.selectedBounds != null
+                    enabled = uiState.selectedBounds != null && downloadProblem == null
                 ) {
                     Icon(Icons.Default.Download, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
@@ -777,11 +784,11 @@ private fun RegionSelectorSheet(
             Button(
                 onClick = onDownloadClicked,
                 modifier = Modifier.fillMaxWidth(),
-                enabled = uiState.selectedBounds != null
+                enabled = uiState.selectedBounds != null && downloadProblem == null
             ) {
                 Icon(Icons.Default.Download, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Download ${uiState.estimatedTileCount} Tiles")
+                Text(if (downloadProblem == null) "Download ${uiState.estimatedTileCount} Tiles" else "Download")
             }
         }
 
