@@ -51,7 +51,7 @@ data class RegionSelectorUiState(
     val minZoom: Int = DEFAULT_MIN_ZOOM,
     val maxZoom: Int = DEFAULT_MAX_ZOOM,
     val tileServer: TileServer = TileServer.OPEN_TOPO_MAP,
-    val estimatedTileCount: Int = 0,
+    val estimatedTileCount: Long = 0,
     val regionName: String = "",
     val showConfirmDialog: Boolean = false
 ) {
@@ -70,6 +70,10 @@ data class RegionSelectorUiState(
                 "%.1f MB".format(mb)
             }
         }
+
+    /** Why the selected area cannot be downloaded, for the user; null if it can, or none is selected. */
+    val downloadProblem: String?
+        get() = selectedBounds?.let { TileRange.downloadProblem(it, minZoom..maxZoom) }
 
     companion object {
         const val DEFAULT_MIN_ZOOM = 12

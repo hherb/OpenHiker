@@ -19,35 +19,43 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
   watch, periodic route sync, and a watchOS toolbar below the map.
 - **Android:** phases 1–5 merged (PRs #14, #20, #26, #33, #34). MapLibre offline maps, A* routing, navigation,
   history, waypoints, export, community routes, cloud-drive sync, settings. Last Android change: 2027-01-01
-  (opening the app leaves a failing tile server alone, #153).
+  (limit on the size of a region, #157).
+- **Largest region** (#157; Android, iOS, macOS): 100,000 map tiles, and no area across 180° longitude. The limit
+  was decided on 2027-01-01. The rule and its texts are in `downloadProblem` (`BoundingBox` in Swift, `TileRange`
+  in Kotlin); Swift also refuses an eastern edge at exactly 180°, because `TileCoordinate` takes it for -180°.
+  `downloadRegion` enforces it, also for the watch's tile requests, and the download screens show the reason and
+  disable the button. On iOS that is the button in the sheet: the one on the map's card stays enabled, because the
+  zoom levels are changed in the sheet. Regions that are already listed are not checked: a larger one is still
+  completed. Checked on the Android emulator at the 180° line; the iOS and macOS screens were only built.
 - **Android region download screen** (`RegionSelectorScreen`, found on a phone). Its map could not be moved: the
-  overlay for drawing the area took every gesture, as any Compose sibling with a `pointerInput` does, even an
-  idle one. The overlay now has one only after "Select Area", as on iOS, and until the drag ends (iOS: until
-  "Done"). The map starts at the main map's last position (`MapViewModel.savedCamera`), keeps its own when the
-  phone is rotated, does not rotate or tilt itself, and the drawn area follows it. The place search uses the
-  phone's `Geocoder` (`findPlaces`, `service/location/PlaceSearch.kt`), and its field is hidden on a phone without
-  one; iOS and macOS use MapKit. The gestures have no automated test. Scrolling, double-tap zoom and drawing were
-  checked on a phone; rotating it and the search without a network on an emulator; pinch zoom was not. Open: very
-  large areas and those across 180° (#157), landscape (#159), and the privacy texts (#158).
-- **Incomplete regions complete themselves** (Android, iOS, macOS). A download keeps the tiles it got, and the
-  app adds the missing ones later under the same region id. `pendingTiles` in the region list counts the missing
-  tiles worth another try (not those refused for good); null means an older region whose file is checked once.
-  Android: `TileDownloadService.completeRegions`, run by `RegionCompletionWorker` with a network, also while the
-  app is closed. Apple: `RegionCompleter`, only while the app runs (`TileDownloader.completeRegion`,
+  overlay for drawing the area took every gesture, as any Compose sibling with a `pointerInput` does, even an idle
+  one. The overlay now has one only after "Select Area", as on iOS, and until the drag ends (iOS: until "Done").
+  The map starts at the main map's last position (`MapViewModel.savedCamera`), keeps its own when the phone is
+  rotated, does not rotate or tilt itself, and the drawn area follows it. The place search uses the phone's
+  `Geocoder` (`findPlaces`, `service/location/PlaceSearch.kt`), and its field is hidden on a phone without one;
+  iOS and macOS use MapKit. The gestures have no automated test. Scrolling, double-tap zoom and drawing were
+  checked on a phone; rotating it and the search without a network on an emulator; pinch zoom was not. Open:
+  landscape (#159) and the privacy texts (#158).
+- **Incomplete regions complete themselves** (Android, iOS, macOS). A download keeps the tiles it got, and the app
+  adds the missing ones later under the same region id. `pendingTiles` in the region list counts the missing tiles
+  worth another try (not those refused for good); null means an older region whose file is checked once. Android:
+  `TileDownloadService.completeRegions`, run by `RegionCompletionWorker` with a network, also while the app is
+  closed. Apple: `RegionCompleter`, only while the app runs (`TileDownloader.completeRegion`,
   `RegionStorage.saveCompletedTiles`); iOS then sends the region to the watch again. Both fill a copy of the file
   that replaces the original in one step. Never write to a listed region's file: on Android an open offline map
-  could crash. A stale `-journal` next to the copy would damage it, so both empty the copy's folder first. An
-  Android file from before 2026-12-24 does not name its map source and is not completed. Both give way to a
-  download the user starts and wait out the server's pause. Tests: `RegionCompleterTests`,
-  `TileDownloaderTests`, `RegionStorageTests`; on Android the completion loop itself is untested (#120). Details
-  and open points: `docs/TODO/<platform>/incomplete-region-completion.md`. A problem on the device (full storage,
-  a missing or damaged file) is shown in the region list in place of the "keeps trying" note, with what to do
-  (#150). It is kept in memory until an attempt works: `completionProblems` in Apple's `RegionStorage` and
-  Android's `RegionRepository`; the texts are in `RegionCompleter.problem` and `completionProblem`, the same on
-  both. Only a missing file, or one SQLite cannot read as a map, leads to the advice to delete the region, so
-  `TileStoreError` carries SQLite's result code (Apple) or the cause (Android). Follow-ups: #149 (refused tiles),
-  #154 (full disk on Apple). **Still to do:** see on a real iPhone and watch that a completed region replaces the
-  watch's copy, also while that map is on screen.
+  could crash. Apple's SQLite learns a moment late that an open file was replaced, so `TileStore.getTile` also
+  opens the file again when a tile is missing and the file is not the one it opened. A stale `-journal` next to
+  the copy would damage it, so both empty the copy's folder first. An Android file from before 2026-12-24 does not
+  name its map source and is not completed. Both give way to a download the user starts and wait out the server's
+  pause. Tests: `RegionCompleterTests`, `TileDownloaderTests`, `RegionStorageTests`; on Android the completion
+  loop itself is untested (#120). Details and open points: `docs/TODO/<platform>/incomplete-region-completion.md`.
+  A problem on the device (full storage, a missing or damaged file) is shown in the region list in place of the
+  "keeps trying" note, with what to do (#150). It is kept in memory until an attempt works: `completionProblems`
+  in Apple's `RegionStorage` and Android's `RegionRepository`; the texts are in `RegionCompleter.problem` and
+  `completionProblem`, the same on both. Only a missing file, or one SQLite cannot read as a map, leads to the
+  advice to delete the region, so `TileStoreError` carries SQLite's result code (Apple) or the cause (Android).
+  Follow-ups: #149 (refused tiles), #154 (full disk on Apple). **Still to do:** see on a real iPhone and watch
+  that a completed region replaces the watch's copy, also while that map is on screen.
 - **Android tiles** (PRs #118, #119). A region download fetches up to 18 tiles at once (6 per host, a new
   request at most every 50 ms; `mapConcurrently`) and writes them in batches of 150, one transaction per
   batch. Browsing and downloading load tiles through one lookup: a downloaded region of the same map source
@@ -318,12 +326,12 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
 - **Waypoint categories** are stored as the shared raw value (`waterSource`) on all platforms. Android's
   Room DB v2 migrates v1 rows that held the enum name. Read stored strings with
   `WaypointCategory.fromStored`, which accepts both forms (#61).
-- **Last PRs:** #160 (Apple and Android #153), #156 (Android region download map), #155 (Apple and Android
-  #150), #152 (Apple and Android #145), #148 (incomplete regions, Apple #141), #146 (Apple and Android #137),
-  #144 (Apple and Android #142), #143 (Apple #140), #138 (Apple #135), #136 (Android #122), #134 (Android
-  #129), #131 (Apple #125), #127 (Android #123), #119 (Android shared tile lookup), #118 (Android parallel
-  tile download), #116 (#115), #114 (#112, #113), #111 (#110, #105 part 3), #109 (#107), #108 (Android #102),
-  #106 (#104, #105 parts 1–2), #103 (Android #77, Apple #80), #101 (Android #100), #99 (Android #72), #97
+- **Last PRs:** #163 (Apple and Android #157), #160 (Apple and Android #153), #156 (Android region download map),
+  #155 (Apple and Android #150), #152 (Apple and Android #145), #148 (incomplete regions, Apple #141), #146 (Apple
+  and Android #137), #144 (Apple and Android #142), #143 (Apple #140), #138 (Apple #135), #136 (Android #122),
+  #134 (Android #129), #131 (Apple #125), #127 (Android #123), #119 (Android shared tile lookup), #118 (Android
+  parallel tile download), #116 (#115), #114 (#112, #113), #111 (#110, #105 part 3), #109 (#107), #108 (Android
+  #102), #106 (#104, #105 parts 1–2), #103 (Android #77, Apple #80), #101 (Android #100), #99 (Android #72), #97
   (Apple #84, #86), #96 (Android #95), #94 (Apple #91, #93), #92 (Apple #89), #88 (Apple #85), #83 (Apple #78,
   #81), #79 (Apple #75), #76 (Android #74), #73 (Android #68), #70 (#61 plus Android sync of saved routes and
   waypoints; fixes #69), #67 (Android waypoint altitude, #65), #64 (Apple invalid altitudes, #63).
@@ -333,10 +341,10 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
 
 | Gate | Command (see `.claude/skills/nextsession/SKILL.md`) | Result |
 |---|---|---|
-| iOS tests (`OpenHikerTests`) | `xcodebuild test … -scheme OpenHiker` on `iPhone 17,OS=27.0` | **257/257 pass** (2027-01-01) |
+| iOS tests (`OpenHikerTests`) | `xcodebuild test … -scheme OpenHiker` on `iPhone 17,OS=27.0` | **261/261 pass** (2027-01-01) |
 | watchOS build | `… -scheme 'OpenHiker Watch App'` on `Apple Watch Ultra 3 (49mm),OS=26.5` | builds (2027-01-01) |
 | macOS build | `… -scheme 'OpenHiker macOS' -destination 'platform=macOS'` | builds (2027-01-01) |
-| Android tests | `cd OpenHikerAndroid && ./gradlew test --continue` | all pass (`:core` 360/360, `:app` 389/389 per variant; 2027-01-01) |
+| Android tests | `cd OpenHikerAndroid && ./gradlew test --continue` | all pass (`:core` 364/364, `:app` 394/394 per variant; 2027-01-01) |
 
 The older destinations (iPhone 16 Pro, Apple Watch Ultra 2) only have old runtimes installed (iOS 18.4, watchOS
 11.x), and the iPhone 16 Pro run failed to find a destination (exit 70). CLAUDE.md and the skills now pin current
@@ -416,8 +424,6 @@ and WeatherKit framework build files kept Xcode-generated IDs (`6F81…`), not t
 - #151: Android region download: an expired cached copy hides the server's 429 or 5xx and counts as delivered.
 - #154: Apple region completion: with a full disk, each attempt fetches tiles it cannot keep. A check of the free
   space needs a privacy manifest (`PrivacyInfo.xcprivacy`), which the project does not have.
-- #157: Android region download: very large areas overflow the tile count, and areas across 180° get a negative
-  one. A good next slice; needs a decision on the largest area allowed (Apple has no limit either).
 - #158: Android: the privacy policy and store text leave out most network services.
 - #159: Android region download screen: too little map in landscape.
 - #161: Region completion: Android forgets a map server's pause when a download from another server starts, and a

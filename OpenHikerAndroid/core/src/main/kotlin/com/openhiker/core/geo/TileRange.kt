@@ -46,8 +46,8 @@ data class TileRange(
      *
      * Calculated as (width + 1) * (height + 1) since both min and max are inclusive.
      */
-    val tileCount: Int
-        get() = (maxX - minX + 1) * (maxY - minY + 1)
+    val tileCount: Long
+        get() = (maxX - minX + 1).toLong() * (maxY - minY + 1)
 
     /**
      * Enumerates all tile coordinates in this range.
@@ -111,10 +111,35 @@ data class TileRange(
          * @param zoomLevels The range of zoom levels to include.
          * @return Total number of tiles across all specified zoom levels.
          */
-        fun estimateTileCount(boundingBox: BoundingBox, zoomLevels: IntRange): Int {
+        fun estimateTileCount(boundingBox: BoundingBox, zoomLevels: IntRange): Long {
             return zoomLevels.sumOf { zoom ->
                 fromBoundingBox(boundingBox, zoom).tileCount
             }
+        }
+
+        /**
+         * The most map tiles one region download may have (#157): about 110 x 110 km in the
+         * Alps at zoom levels 12 to 16. Keep it the same as `maxDownloadTiles` on Apple.
+         */
+        const val MAX_DOWNLOAD_TILES = 100_000L
+
+        /**
+         * Tells the user why an area cannot be downloaded as one region.
+         *
+         * @param boundingBox The area to download.
+         * @param zoomLevels The zoom levels to download.
+         * @return The reason and what to do about it, or null if the area can be downloaded.
+         */
+        fun downloadProblem(boundingBox: BoundingBox, zoomLevels: IntRange): String? {
+            // Checked first: the tile ranges of such an area are wrong
+            if (boundingBox.west > boundingBox.east || boundingBox.west < -180.0 || boundingBox.east > 180.0) {
+                return "This area crosses the 180° line of longitude. Choose an area on one side of it."
+            }
+            val tiles = estimateTileCount(boundingBox, zoomLevels)
+            if (tiles <= MAX_DOWNLOAD_TILES) return null
+            return "This area is too large: it has %,d map tiles, and a region can have up to %,d. "
+                .format(tiles, MAX_DOWNLOAD_TILES) +
+                "Choose a smaller area or a lower maximum zoom level."
         }
     }
 }

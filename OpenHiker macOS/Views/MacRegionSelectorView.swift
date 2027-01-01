@@ -394,12 +394,18 @@ struct MacRegionSelectorView: View {
                         Text("Estimate")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        HStack {
-                            Label("~\(tiles) tiles", systemImage: "square.grid.3x3")
-                            Spacer()
-                            Text("~\(ByteCountFormatter.string(fromByteCount: Int64(tiles) * Self.averageTileSizeBytes, countStyle: .file))")
+                        if let downloadProblem {
+                            Text(downloadProblem)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        } else {
+                            HStack {
+                                Label("~\(tiles) tiles", systemImage: "square.grid.3x3")
+                                Spacer()
+                                Text("~\(ByteCountFormatter.string(fromByteCount: Int64(tiles) * Self.averageTileSizeBytes, countStyle: .file))")
+                            }
+                            .font(.caption)
                         }
-                        .font(.caption)
 
                         Text("\(String(format: "%.1f", bb.areaKm2)) km²")
                             .font(.caption)
@@ -422,7 +428,7 @@ struct MacRegionSelectorView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
-                .disabled(isDownloading)
+                .disabled(isDownloading || downloadProblem != nil)
 
                 // Cancel button
                 Button("Cancel") {
@@ -686,6 +692,11 @@ struct MacRegionSelectorView: View {
     }
 
     // MARK: - Helpers
+
+    /// Why the selected area cannot be downloaded with the current zoom range, or `nil` if it can.
+    private var downloadProblem: String? {
+        selectedRegion.flatMap { boundingBox(from: $0).downloadProblem(zoomLevels: minZoom...maxZoom) }
+    }
 
     /// Converts a map region to a ``BoundingBox``.
     private func boundingBox(from region: MKCoordinateRegion) -> BoundingBox {

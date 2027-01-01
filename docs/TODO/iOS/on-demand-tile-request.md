@@ -21,3 +21,5 @@ The iPhone handles tile download requests from the Apple Watch. When the watch s
 - Immediately replies with `["status": "downloading"]` before async work
 - Uses same TileDownloader and RegionStorage as manual region download
 - Region named "Watch — <date>" for identification
+- An area across 180° longitude is refused (#157) after the phone replied `"downloading"`. As with any other
+  failed download, the watch is not told and `isTileRequestPending` stays set (#82)

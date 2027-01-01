@@ -108,6 +108,7 @@ import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
@@ -512,8 +513,7 @@ private fun DrawScope.drawSelection(rect: Rect) {
 /**
  * Snaps the selection to 60% of the currently visible map region.
  *
- * Used when the user's drag selection is too small (< 50dp).
- * Calculates the visible bounds and shrinks them by [DEFAULT_SELECTION_FRACTION].
+ * Used when the user's drag selection is too small (< 50dp). See [defaultSelection].
  *
  * @param map The MapLibre map instance for projection.
  * @param viewModel The ViewModel to update with the computed bounds.
@@ -522,21 +522,30 @@ private fun snapToDefaultSelection(
     map: MapLibreMap,
     viewModel: RegionSelectorViewModel
 ) {
-    val visibleRegion = map.projection.visibleRegion
-    val bounds = visibleRegion.latLngBounds
+    viewModel.updateBounds(defaultSelection(map.projection.visibleRegion.latLngBounds))
+}
 
-    val centerLat = (bounds.latitudeNorth + bounds.latitudeSouth) / 2.0
-    val centerLon = (bounds.longitudeEast + bounds.longitudeWest) / 2.0
-    val latSpan = (bounds.latitudeNorth - bounds.latitudeSouth) * DEFAULT_SELECTION_FRACTION
-    val lonSpan = (bounds.longitudeEast - bounds.longitudeWest) * DEFAULT_SELECTION_FRACTION
+/**
+ * The middle of the visible map: its bounds shrunk to [DEFAULT_SELECTION_FRACTION].
+ *
+ * @param visible The visible bounds. If 180° longitude is in view, MapLibre counts the
+ *   longitudes on past it, so the middle may lie beyond 180° although it does not cross it.
+ * @return The selected area, with its centre between -180° and 180°.
+ */
+internal fun defaultSelection(visible: LatLngBounds): BoundingBox {
+    val center = LatLng(
+        (visible.latitudeNorth + visible.latitudeSouth) / 2.0,
+        (visible.longitudeEast + visible.longitudeWest) / 2.0
+    ).wrap()
+    val latSpan = (visible.latitudeNorth - visible.latitudeSouth) * DEFAULT_SELECTION_FRACTION
+    val lonSpan = (visible.longitudeEast - visible.longitudeWest) * DEFAULT_SELECTION_FRACTION
 
-    val bbox = BoundingBox(
-        north = centerLat + latSpan / 2,
-        south = centerLat - latSpan / 2,
-        east = centerLon + lonSpan / 2,
-        west = centerLon - lonSpan / 2
+    return BoundingBox(
+        north = center.latitude + latSpan / 2,
+        south = center.latitude - latSpan / 2,
+        east = center.longitude + lonSpan / 2,
+        west = center.longitude - lonSpan / 2
     )
-    viewModel.updateBounds(bbox)
 }
 
 /**
@@ -577,7 +586,7 @@ private fun convertSelectionToBounds(
  * Displays:
  * - Region name text field
  * - Zoom range slider (8-18)
- * - Tile count estimate and download size
+ * - Tile count estimate and download size, or why the area cannot be downloaded
  * - Tile server selector
  * - Download/cancel buttons
  * - Download progress indicator
@@ -595,6 +604,7 @@ private fun RegionSelectorSheet(
     onCancelDownload: () -> Unit,
     onNavigateBack: () -> Unit
 ) {
+    val downloadProblem = uiState.downloadProblem
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -655,12 +665,18 @@ private fun RegionSelectorSheet(
             Text(
                 text = when {
                     isSelecting -> "Drag on the map to draw the area"
+                    downloadProblem != null -> downloadProblem
                     uiState.selectedBounds != null -> "${uiState.estimatedTileCount} tiles"
                     else -> "Tap Select Area to choose what to download"
                 },
-                style = MaterialTheme.typography.bodyMedium
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (downloadProblem != null && !isSelecting) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    Color.Unspecified
+                }
             )
-            if (uiState.selectedBounds != null) {
+            if (uiState.selectedBounds != null && downloadProblem == null) {
                 Text(
                     text = "~${uiState.estimatedSizeFormatted}",
                     style = MaterialTheme.typography.bodyMedium,
@@ -766,7 +782,7 @@ private fun RegionSelectorSheet(
                 Button(
                     onClick = onDownloadClicked,
                     modifier = Modifier.fillMaxWidth(),
-                    enabled = uiState.selectedBounds != null
+                    enabled = uiState.selectedBounds != null && downloadProblem == null
                 ) {
                     Icon(Icons.Default.Download, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
@@ -777,11 +793,11 @@ private fun RegionSelectorSheet(
             Button(
                 onClick = onDownloadClicked,
                 modifier = Modifier.fillMaxWidth(),
-                enabled = uiState.selectedBounds != null
+                enabled = uiState.selectedBounds != null && downloadProblem == null
             ) {
                 Icon(Icons.Default.Download, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Download ${uiState.estimatedTileCount} Tiles")
+                Text(if (downloadProblem == null) "Download ${uiState.estimatedTileCount} Tiles" else "Download")
             }
         }
 

@@ -44,15 +44,22 @@ After selecting your region:
    - **OpenTopoMap** (recommended for hiking)
    - **CyclOSM** (recommended for cycling)
    - **OpenStreetMap** (general purpose)
-3. **Zoom levels** — Adjust the min/max zoom (default: 8–18)
+3. **Zoom levels** — Adjust the min/max zoom (8 to 18, default: 12–16)
    - Lower zoom = wider overview (less detail, fewer tiles)
    - Higher zoom = close-up detail (more tiles, larger download)
 4. **Contour lines** — Toggle on/off (included by default)
-5. **Routing data** — Enable to download trail data for route planning
+5. **Tap "Download Region"** to begin
 
-> **Tip:** Including routing data adds a small amount to the download but enables offline route planning with turn-by-turn directions within this region.
+Trail data is downloaded with the map, so you can plan routes with turn-by-turn directions in this region
+offline.
 
-6. **Tap "Download"** to begin
+A region can have up to 100,000 map tiles: about 110 × 110 km in the Alps at zoom levels 12–16, or 28 × 28 km
+at 12–18. If the area is larger, or crosses the 180° line of longitude (for example in Fiji), OpenHiker says
+so in place of the size estimate and does not download it. Choose a smaller area or a lower maximum zoom, or
+an area on one side of the line.
+
+Route planning needs trail data, which OpenHiker only gets for areas up to 10,000 km² (100 × 100 km). A
+larger region has the map only.
 
 ## During Download
 
@@ -90,7 +97,7 @@ While in the **Navigate** tab, you can tap the download button to save the curre
 
 ## Storage Tips
 
-- A typical hiking region (50 km², zoom 8–16) is about 30–80 MB
+- A typical hiking region (50 km², zoom 8–16) is about 5–15 MB
 - Higher max zoom levels significantly increase download size
 - Zoom 16 is usually sufficient for trail navigation
 - Zoom 18 provides street-level detail but takes more storage

@@ -52,8 +52,9 @@ private const val AVERAGE_TILE_SIZE_BYTES = 30_000L
 /**
  * Bottom sheet content for configuring a map region download from the Navigate screen.
  *
- * Displays a region name field, zoom range slider, tile count and size estimate,
- * tile server selector, and download/cancel controls. Mirrors the layout of
+ * Displays a region name field, zoom range slider, tile count and size estimate (or
+ * why the area cannot be downloaded), tile server selector, and download/cancel
+ * controls. Mirrors the layout of
  * [com.openhiker.android.ui.regions.RegionSelectorScreen]'s bottom sheet but is
  * tailored for the "download what I see" workflow on the map screen.
  *
@@ -89,7 +90,8 @@ fun MapDownloadSheet(
 ) {
     val estimatedTileCount = visibleBounds?.let {
         TileRange.estimateTileCount(it, minZoom..maxZoom)
-    } ?: 0
+    } ?: 0L
+    val downloadProblem = visibleBounds?.let { TileRange.downloadProblem(it, minZoom..maxZoom) }
 
     val estimatedSizeMb = estimatedTileCount * AVERAGE_TILE_SIZE_BYTES / (1024.0 * 1024.0)
     val sizeFormatted = if (estimatedSizeMb >= 1024) {
@@ -145,15 +147,23 @@ fun MapDownloadSheet(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = "$estimatedTileCount tiles",
-                style = MaterialTheme.typography.bodyMedium
-            )
-            Text(
-                text = "~$sizeFormatted",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            if (downloadProblem != null) {
+                Text(
+                    text = downloadProblem,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error
+                )
+            } else {
+                Text(
+                    text = "$estimatedTileCount tiles",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Text(
+                    text = "~$sizeFormatted",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -253,7 +263,7 @@ fun MapDownloadSheet(
                 Button(
                     onClick = onDownloadClicked,
                     modifier = Modifier.fillMaxWidth(),
-                    enabled = visibleBounds != null
+                    enabled = visibleBounds != null && downloadProblem == null
                 ) {
                     Icon(Icons.Default.Download, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
@@ -264,11 +274,11 @@ fun MapDownloadSheet(
             Button(
                 onClick = onDownloadClicked,
                 modifier = Modifier.fillMaxWidth(),
-                enabled = visibleBounds != null
+                enabled = visibleBounds != null && downloadProblem == null
             ) {
                 Icon(Icons.Default.Download, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Download $estimatedTileCount Tiles")
+                Text(if (downloadProblem == null) "Download $estimatedTileCount Tiles" else "Download")
             }
         }
 

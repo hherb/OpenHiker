@@ -119,7 +119,8 @@ data class RegionMetadata(
 
     /** How many of the region's tiles its file lacks. */
     private val missingTiles: Int
-        get() = (TileRange.estimateTileCount(boundingBox, zoomLevels) - tileCount).coerceAtLeast(0)
+        get() = (TileRange.estimateTileCount(boundingBox, zoomLevels) - tileCount)
+            .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
 
     /**
      * Tells the user that tiles are missing and whether the app tries to get them, or null if

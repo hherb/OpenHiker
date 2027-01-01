@@ -37,7 +37,6 @@ import com.openhiker.android.data.repository.retryOnReadError
 import com.openhiker.android.service.download.TileDownloadService
 import com.openhiker.android.service.map.OfflineStyleGenerator
 import com.openhiker.core.geo.BoundingBox
-import com.openhiker.core.geo.TileRange
 import com.openhiker.core.model.RegionDownloadProgress
 import com.openhiker.core.model.RegionMetadata
 import com.openhiker.core.model.TileServer
@@ -371,19 +370,6 @@ class MapViewModel @Inject constructor(
      */
     fun updateDownloadTileServer(server: TileServer) {
         _downloadTileServer.value = server
-    }
-
-    /**
-     * Calculates the estimated tile count for the current download configuration.
-     *
-     * @return The estimated number of tiles, or 0 if no bounds are selected.
-     */
-    fun getEstimatedTileCount(): Int {
-        val bounds = _visibleBounds.value ?: return 0
-        return TileRange.estimateTileCount(
-            bounds,
-            _downloadMinZoom.value.._downloadMaxZoom.value
-        )
     }
 
     /**

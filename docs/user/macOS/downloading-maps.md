@@ -38,10 +38,18 @@ A **side panel** (300pt wide) appears with download options:
 
 1. **Region name** — Enter a descriptive name
 2. **Tile server** — OpenTopoMap (default), CyclOSM, or OpenStreetMap
-3. **Zoom levels** — Adjust min/max with stepper controls (default: 8–18)
-4. **Routing data** — Enable to include trail data for route planning
+3. **Zoom levels** — Adjust min/max with stepper controls (8 to 18, default: 12–16)
 
-Click **Download** to begin. A progress overlay shows the percentage complete.
+Click **Download Region** to begin. A progress overlay shows the percentage complete. Trail data for
+route planning is downloaded with the map.
+
+A region can have up to 100,000 map tiles: about 110 × 110 km in the Alps at zoom levels 12–16, or 28 × 28 km
+at 12–18. If the area is larger, or crosses the 180° line of longitude (for example in Fiji), OpenHiker says
+so in place of the size estimate and does not download it. Choose a smaller area or a lower maximum zoom, or
+an area on one side of the line.
+
+Route planning needs trail data, which OpenHiker only gets for areas up to 10,000 km² (100 × 100 km). A
+larger region has the map only.
 
 A tile that fails because of the network or a busy server is asked for again up to three times. If some
 tiles still cannot be had, or the network is lost midway, the region is saved without them, and an alert

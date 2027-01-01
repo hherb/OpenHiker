@@ -283,6 +283,9 @@ struct TileRange: Codable, Sendable {
 /// Used throughout the app to define the geographic extent of a map region. Supports
 /// creating from explicit edges or from a center point and radius, and provides helpers
 /// for area estimation, tile range calculation, and containment tests.
+///
+/// Does not handle an area across 180° longitude: ``downloadProblem(zoomLevels:)`` refuses one
+/// for a region download.
 struct BoundingBox: Codable, Sendable, Equatable, Hashable {
     /// Maximum latitude (northern edge) in degrees
     let north: Double
@@ -392,5 +395,25 @@ struct BoundingBox: Codable, Sendable, Equatable, Hashable {
     /// - Returns: The sum of tile counts across all zoom levels.
     func estimateTileCount(zoomLevels: ClosedRange<Int>) -> Int {
         tileRanges(zoomLevels: zoomLevels).reduce(0) { $0 + $1.tileCount }
+    }
+
+    /// The most map tiles one region download may have (#157): about 110 × 110 km in the Alps at
+    /// zoom levels 12 to 16. Keep it the same as `MAX_DOWNLOAD_TILES` on Android.
+    static let maxDownloadTiles = 100_000
+
+    /// Tells the user why this area cannot be downloaded as one region.
+    ///
+    /// - Parameter zoomLevels: The zoom levels to download.
+    /// - Returns: The reason and what to do about it, or `nil` if the area can be downloaded.
+    func downloadProblem(zoomLevels: ClosedRange<Int>) -> String? {
+        // Checked first: the tile ranges of such an area are wrong. An eastern edge at exactly
+        // 180° counts too, because `TileCoordinate` takes it for -180°.
+        if west > east || west < -180 || east >= 180 {
+            return "This area crosses the 180° line of longitude. Choose an area on one side of it."
+        }
+        let tiles = estimateTileCount(zoomLevels: zoomLevels)
+        guard tiles > Self.maxDownloadTiles else { return nil }
+        return "This area is too large: it has \(tiles.formatted()) map tiles, and a region can have up to "
+            + "\(Self.maxDownloadTiles.formatted()). Choose a smaller area or a lower maximum zoom level."
     }
 }

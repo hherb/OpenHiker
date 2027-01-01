@@ -535,8 +535,8 @@ struct RegionSelectorView: View {
 
     /// An info card shown when a region has been selected but not yet downloaded.
     ///
-    /// Displays the selected area size, estimated tile count, estimated download size,
-    /// and a "Download" button to open the configuration sheet.
+    /// Displays the selected area size, the estimated tile count and download size (or why the
+    /// area cannot be downloaded), and a "Download" button to open the configuration sheet.
     private var selectedRegionInfo: some View {
         VStack(spacing: 12) {
             let boundingBox = BoundingBox(
@@ -556,10 +556,17 @@ struct RegionSelectorView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
-                    let tileCount = boundingBox.estimateTileCount(zoomLevels: minZoom...maxZoom)
-                    Text("~\(tileCount) tiles • ~\(estimatedSize(tileCount: tileCount))")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                    // "Download" stays enabled: fewer zoom levels can be chosen in the sheet it opens
+                    if let problem = boundingBox.downloadProblem(zoomLevels: minZoom...maxZoom) {
+                        Text(problem)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    } else {
+                        let tileCount = boundingBox.estimateTileCount(zoomLevels: minZoom...maxZoom)
+                        Text("~\(tileCount) tiles • ~\(estimatedSize(tileCount: tileCount))")
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
                 }
 
                 Spacer()
@@ -1172,7 +1179,7 @@ struct SelectionOverlay: View {
 /// - Choose the tile server (OpenTopoMap, CyclOSM, or OpenStreetMap)
 /// - Toggle contour line inclusion
 /// - Adjust minimum and maximum zoom levels via steppers
-/// - See estimated tile count and download size
+/// - See estimated tile count and download size, or why the area cannot be downloaded
 /// - Initiate the download
 struct DownloadConfigSheet: View {
     /// The map region to download tiles for.
@@ -1209,6 +1216,11 @@ struct DownloadConfigSheet: View {
     /// The estimated total number of tiles for the current zoom range.
     private var estimatedTiles: Int {
         boundingBox.estimateTileCount(zoomLevels: minZoom...maxZoom)
+    }
+
+    /// Why the area cannot be downloaded with the current zoom range, or `nil` if it can.
+    private var downloadProblem: String? {
+        boundingBox.downloadProblem(zoomLevels: minZoom...maxZoom)
     }
 
     /// A human-readable description of the selected tile server.
@@ -1250,13 +1262,19 @@ struct DownloadConfigSheet: View {
                     Stepper("Min Zoom: \(minZoom)", value: $minZoom, in: 8...maxZoom)
                     Stepper("Max Zoom: \(maxZoom)", value: $maxZoom, in: minZoom...18)
 
-                    HStack {
-                        Text("~\(estimatedTiles) tiles")
-                        Spacer()
-                        Text("~\(ByteCountFormatter.string(fromByteCount: Int64(estimatedTiles) * 15_000, countStyle: .file))")
+                    if let downloadProblem {
+                        Text(downloadProblem)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    } else {
+                        HStack {
+                            Text("~\(estimatedTiles) tiles")
+                            Spacer()
+                            Text("~\(ByteCountFormatter.string(fromByteCount: Int64(estimatedTiles) * 15_000, countStyle: .file))")
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
                 } header: {
                     Text("Options")
                 } footer: {
@@ -1273,6 +1291,7 @@ struct DownloadConfigSheet: View {
                         }
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(downloadProblem != nil)
                     .listRowBackground(Color.clear)
                 }
             }
