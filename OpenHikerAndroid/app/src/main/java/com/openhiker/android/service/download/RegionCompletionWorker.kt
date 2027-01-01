@@ -37,7 +37,8 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Whether a map server failed so recently that opening the app must not ask it for tiles again
- * (#153). It is left alone for [RegionCompletionWorker.RETRY_MINUTES] minutes.
+ * (#153). That holds for [RegionCompletionWorker.RETRY_MINUTES] minutes. An attempt that is
+ * due by then and a download the user starts still ask it.
  *
  * @param failedAtMs When a server last failed tile after tile, or null if none did.
  * @param nowMs The current time on the same clock, in milliseconds.
@@ -84,7 +85,10 @@ class RegionCompletionWorker @AssistedInject constructor(
         /** Unique work name, so there is only one completion at a time. */
         private const val WORK_NAME = "openhiker_region_completion"
 
-        /** Minutes until the second attempt; WorkManager doubles them for each further one. */
+        /**
+         * Minutes until the second attempt; WorkManager doubles them for each further one. Also
+         * how long opening the app leaves a server alone that failed (see [isServerResting]).
+         */
         const val RETRY_MINUTES = 15L
 
         /** Whether an attempt is being made now. */
@@ -108,7 +112,11 @@ class RegionCompletionWorker @AssistedInject constructor(
          * server failed a short while ago. The attempt that is scheduled then stays as it is.
          */
         fun runNow(context: Context) {
-            if (isRunning || isServerResting(serverFailedAtMs, SystemClock.elapsedRealtime())) return
+            if (isRunning) return
+            if (isServerResting(serverFailedAtMs, SystemClock.elapsedRealtime())) {
+                Log.i(TAG, "A map server failed a short while ago, so the scheduled attempt stays as it is")
+                return
+            }
             schedule(context, delayMinutes = 0)
         }
 

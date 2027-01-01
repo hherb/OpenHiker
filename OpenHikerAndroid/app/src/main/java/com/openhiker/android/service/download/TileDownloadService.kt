@@ -128,7 +128,7 @@ internal fun completionProblem(error: Throwable): String {
  * @property failure Why tiles were left out, or null if none was. If there were several
  *   reasons, the one that ended the download, else the most frequent.
  * @property serverFailed Whether the fetching ended because the server failed tile after
- *   tile. False if the last of these tiles got no answer: then the network may be gone.
+ *   tile. False if it answered for no more than half of them: then the network may be gone.
  */
 internal data class TileCollection(
     val stored: Int,
@@ -198,25 +198,28 @@ internal suspend fun collectTiles(
     val failures = mutableMapOf<TileFailure, Int>()
     var finalFailure: TileFailure? = null
     var givenUpInARow = 0
+    var unansweredInARow = 0
     var serverFailed = false
     mapConcurrently(missing, maxInFlight, startIntervalMs, fetchTile)
         .takeWhile { (tile, result) ->
             when (result) {
                 is TileFetch.Tile -> {
                     givenUpInARow = 0
+                    unansweredInARow = 0
                     add(tile, result.data)
                 }
                 is TileFetch.Missing -> {
                     failures.merge(result.failure, 1, Int::plus)
                     // A refused tile costs one request and says nothing about the others
                     if (result.failure.mayChange) givenUpInARow++
+                    if (result.failure == NO_ANSWER) unansweredInARow++
                     if (result.endsDownload) {
                         finalFailure = result.failure
                     } else if (givenUpInARow >= MAX_GIVEN_UP_IN_A_ROW) {
                         val cause = result.failure.cause
                         Log.w(TAG, "$givenUpInARow tiles in a row given up, not asking for the rest: $cause")
                         finalFailure = result.failure
-                        serverFailed = result.failure != NO_ANSWER
+                        serverFailed = unansweredInARow * 2 < givenUpInARow
                     }
                 }
             }
@@ -711,7 +714,7 @@ class TileDownloadService @Inject constructor(
 
     /**
      * Fetches [tiles] into an open region file, as [collectTiles] describes. If the server
-     * only fails, opening the app does not ask it again at once (#153).
+     * fails tile after tile, opening the app does not ask it again at once (#153).
      *
      * @param tiles The tiles to fetch.
      * @param tileServer The tile server to fetch them from.

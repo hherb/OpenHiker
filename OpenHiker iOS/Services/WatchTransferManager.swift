@@ -151,8 +151,8 @@ final class WatchConnectivityManager: NSObject, ObservableObject {
     /// 2. The routing graph database (if the region has routing data)
     /// 3. All ``PlannedRoute`` objects whose `regionId` matches this region
     ///
-    /// If the region lacks tiles, ``RegionCompleter`` tries to get them at once and sends the
-    /// region again when it has them.
+    /// If the region lacks tiles, ``RegionCompleter`` tries to get them, at once unless the map
+    /// server is to be left alone, and sends the region again when it has them.
     ///
     /// - Parameters:
     ///   - region: The ``Region`` to transfer.
@@ -167,7 +167,7 @@ final class WatchConnectivityManager: NSObject, ObservableObject {
         let metadata = storage.metadata(for: region)
         transferMBTilesFile(at: mbtilesURL, metadata: metadata)
 
-        // Get the missing tiles now; the complete region is then sent again (#141)
+        // Get the missing tiles; the complete region is then sent again (#141)
         if region.tilesToFetch > 0 {
             Task { await RegionCompleter.shared.start() }
         }
@@ -717,6 +717,7 @@ extension WatchConnectivityManager: WCSessionDelegate {
                     print("Watch tile request: \(progress.downloadedTiles)/\(progress.totalTiles) tiles")
                 }
 
+                await RegionCompleter.shared.tilesFetched(download)
                 let region = storage.createRegion(from: request, download: download)
                 try storage.saveDownloadedRegion(region)
                 await RegionCompleter.shared.downloadEnded(download)

@@ -44,7 +44,8 @@ final class RegionCompleter {
         )
     }()
 
-    /// Seconds between two attempts.
+    /// Seconds between two attempts. Also how long opening the app leaves a server alone that
+    /// failed for tile after tile.
     static let retryInterval: TimeInterval = 15 * 60
 
     /// Holds the regions and their files.
@@ -60,7 +61,7 @@ final class RegionCompleter {
     /// Waits the given number of seconds before an attempt.
     private let sleep: (TimeInterval) async throws -> Void
 
-    /// The clock that a pause the server asked for is measured with.
+    /// The clock that measures how long a server is to be left alone.
     private let now: () -> ContinuousClock.Instant
 
     /// Waits for the next attempt and makes it, again and again.
@@ -83,7 +84,7 @@ final class RegionCompleter {
     ///   - storage: Holds the regions and their files.
     ///   - complete: Fetches the missing tiles of a region whose file is given.
     ///   - sleep: Waits the given number of seconds before an attempt.
-    ///   - now: The clock that a pause the server asked for is measured with.
+    ///   - now: The clock that measures how long a server is to be left alone.
     ///   - onCompleted: Called with a region that has no tile left to get.
     init(
         storage: RegionStorage,
@@ -120,8 +121,8 @@ final class RegionCompleter {
     /// Makes an attempt to complete the regions, and more until no tile is left to get.
     ///
     /// It replaces the attempt that is being waited for. An attempt that runs already is left
-    /// alone. A pause the server asked for since the app was started is waited out, and a
-    /// server that failed for tile after tile is left alone for ``retryInterval`` (#153).
+    /// alone. A pause the server asked for since the app was started is waited out, and so is
+    /// what is left of ``retryInterval`` since a server failed for tile after tile (#153).
     ///
     /// - Parameter delay: Seconds to wait before the first attempt.
     func start(after delay: TimeInterval = 0) {
@@ -129,6 +130,7 @@ final class RegionCompleter {
         attempts?.cancel()
         attempts = Task {
             var wait = max(delay, serverPauseLeft, secondsLeft(until: serverRestEnd))
+            if wait > delay { print("The map server is left alone for another \(Int(wait)) s") }
             repeat {
                 do {
                     if wait > 0 { try await sleep(wait) }
@@ -142,13 +144,21 @@ final class RegionCompleter {
         }
     }
 
+    /// Remembers to leave the server alone if it gave a reason to. To be called as soon as the
+    /// tiles are fetched: the user may return to the app while the routing data is built.
+    ///
+    /// - Parameter download: What ``TileDownloader`` returned.
+    func tilesFetched(_ download: RegionTileDownload) {
+        leaveServerAlone(for: download.serverWait, failed: download.serverFailed)
+    }
+
     /// Plans an attempt if a download left tiles missing. Not at once: the server or the
     /// network just gave a reason to stop.
     ///
-    /// - Parameter download: The download that ended. Its region is on the list.
+    /// - Parameter download: The download that ended. Its region is on the list, and
+    ///   ``tilesFetched(_:)`` was called for it.
     func downloadEnded(_ download: RegionTileDownload) {
         guard download.pendingTiles > 0 else { return }
-        leaveServerAlone(for: download.serverWait, failed: download.serverFailed)
         start(after: Self.retryInterval)
     }
 
@@ -208,7 +218,7 @@ final class RegionCompleter {
                     throw TileStoreError.fileNotFound(fileURL.path)
                 }
                 let download = try await complete(region, fileURL)
-                leaveServerAlone(for: download.serverWait, failed: download.serverFailed)
+                tilesFetched(download)
                 // An earlier attempt may have put the file in place and failed to record it
                 let mayBeNew = download.fileURL != fileURL || region.pendingTiles != nil
                 guard let saved = try storage.saveCompletedTiles(download, for: region.id) else { continue }

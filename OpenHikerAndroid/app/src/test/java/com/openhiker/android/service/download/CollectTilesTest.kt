@@ -27,6 +27,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -145,6 +146,19 @@ class CollectTilesTest {
         }
         assertEquals(TileCollection(stored = 3, failed = 148, pending = 148, failure = noAnswer), result)
         assertEquals(36, fetched.size)
+    }
+
+    @Test
+    fun `the last tile alone does not decide whether the server or the network failed`() = runTest {
+        val noAnswer = tileFailure(status = null, retryAfterMs = null)
+        val lastAsked = (tiles - localTiles)[35]
+        val overloaded = collect { TileFetch.Missing(if (it == lastAsked) noAnswer else busy) }
+        assertEquals(noAnswer, overloaded.failure)
+        assertTrue(overloaded.serverFailed)
+
+        val offline = collect { TileFetch.Missing(if (it == lastAsked) busy else noAnswer) }
+        assertEquals(busy, offline.failure)
+        assertFalse(offline.serverFailed)
     }
 
     @Test

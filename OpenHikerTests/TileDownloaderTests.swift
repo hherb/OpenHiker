@@ -289,17 +289,18 @@ final class TileDownloaderTests: XCTestCase {
     /// A server that asks for an hour is left alone. The tiles so far are kept.
     func testALongPauseEndsTheRequestsAndKeepsTheTiles() async throws {
         for path in zoomOneTiles { StubTileServer.queue([.status(429, retryAfter: "3600")], for: path) }
-        let download = try await makeDownloader().downloadRegion(request(0...2)) { _ in }
+        // Zoom 3 makes it more than the 36 tiles after which a server counts as failing
+        let download = try await makeDownloader().downloadRegion(request(0...3)) { _ in }
 
         XCTAssertEqual(download.storedTiles, 1)
-        XCTAssertEqual(StubTileServer.requests.filter { $0.hasPrefix("/2/") }, [])
+        XCTAssertEqual(StubTileServer.requests.filter { $0.hasPrefix("/2/") || $0.hasPrefix("/3/") }, [])
         XCTAssertEqual(waits.values, [])
         XCTAssertEqual(
             download.missingTilesNote,
-            "20 of 21 map tiles could not be downloaded. The map server asked for a pause. "
+            "84 of 85 map tiles could not be downloaded. The map server asked for a pause. "
                 + "OpenHiker keeps trying to get them while it is open."
         )
-        XCTAssertEqual(download.pendingTiles, 20)
+        XCTAssertEqual(download.pendingTiles, 84)
         XCTAssertEqual(download.serverWait, 3600)
         XCTAssertFalse(download.serverFailed)
     }
@@ -588,6 +589,17 @@ final class TileDownloaderTests: XCTestCase {
             "20 of 21 map tiles could not be downloaded. The map server could not be reached. "
                 + "OpenHiker keeps trying to get them while it is open."
         )
+    }
+
+    /// However many tiles get no answer, that is no failing server (#153): with the network
+    /// back, opening the app may ask for them at once.
+    func testALostNetworkIsNotAFailingServer() async throws {
+        cutTheNetwork(for: paths(zoom: 3))
+        let download = try await makeDownloader(minRequestInterval: .milliseconds(1))
+            .downloadRegion(request(0...3)) { _ in }
+        XCTAssertEqual(download.pendingTiles, paths(zoom: 3).count)
+        XCTAssertEqual(download.failure, TileDownloader.failure(status: nil, retryAfter: nil))
+        XCTAssertFalse(download.serverFailed)
     }
 
     /// Tiles from the cache say nothing about the network.

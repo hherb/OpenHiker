@@ -233,7 +233,7 @@ final class RegionCompleterTests: XCTestCase {
     }
 
     /// After a download that left tiles missing, the next attempt waits; opening the app
-    /// starts one at once.
+    /// starts one at once, unless the server is to be left alone.
     func testAnIncompleteDownloadPlansAnAttempt() async throws {
         try addRegion("Alps", pending: 5)
         waitsForEver = true
@@ -250,14 +250,17 @@ final class RegionCompleterTests: XCTestCase {
         XCTAssertEqual(tried, ["Alps"])
     }
 
-    /// A pause the server asked for during a download lasts, also if the app is opened meanwhile.
+    /// A pause the server asked for during a download lasts, also if the app is opened while
+    /// the download still builds its routing data.
     func testOpeningTheAppDoesNotEndTheServersPause() async throws {
         try addRegion("Alps", pending: 5)
         waitsForEver = true
         let completer = makeCompleter { _ in try self.result(pending: 0) }
-        completer.downloadEnded(try result(pending: 5, serverWait: 3600))
-        try await wait(until: { self.waits.count == 1 })
+        let download = try result(pending: 5, serverWait: 3600)
+        completer.tilesFetched(download)
         completer.start()
+        try await wait(until: { self.waits.count == 1 })
+        completer.downloadEnded(download)
         try await wait(until: { self.waits.count == 2 })
         XCTAssertEqual(waits, [3600, 3600])
         XCTAssertEqual(tried, [])
@@ -299,25 +302,30 @@ final class RegionCompleterTests: XCTestCase {
         XCTAssertEqual(tried, ["First", "Second", "First", "Second"])
     }
 
-    /// The same after a download the user started, with or without a tile (#153).
+    /// The same after a download the user started, with or without a tile (#153). It counts
+    /// from the failure, not from the end of the routing build that follows.
     func testAServerThatFailedDuringADownloadIsNotAskedAtOnceEither() async throws {
         try addRegion("Alps", pending: 5)
         waitsForEver = true
         let interval = RegionCompleter.retryInterval
         let afterDownload = makeCompleter { _ in try self.result(pending: 0) }
-        afterDownload.downloadEnded(try result(pending: 5, serverFailed: true))
-        try await wait(until: { self.waits.count == 1 })
+        let download = try result(pending: 5, serverFailed: true)
+        afterDownload.tilesFetched(download)
         clock += .seconds(300)
         afterDownload.start()
+        try await wait(until: { self.waits.count == 1 })
+        afterDownload.downloadEnded(download)
         try await wait(until: { self.waits.count == 2 })
-        XCTAssertEqual(waits, [interval, interval - 300])
+        afterDownload.start()
+        try await wait(until: { self.waits.count == 3 })
+        XCTAssertEqual(waits, [interval - 300, interval, interval - 300])
 
         let afterFailure = makeCompleter { _ in try self.result(pending: 0) }
         afterFailure.downloadFailed(
             TileDownloadError.noTiles(total: 64, reason: "", serverWait: 0, serverFailed: true)
         )
         afterFailure.start()
-        try await wait(until: { self.waits.count == 3 })
+        try await wait(until: { self.waits.count == 4 })
         XCTAssertEqual(waits.last, interval)
         XCTAssertEqual(tried, [])
     }

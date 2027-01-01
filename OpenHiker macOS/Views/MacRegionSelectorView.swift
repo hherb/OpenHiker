@@ -539,6 +539,8 @@ struct MacRegionSelectorView: View {
                     }
                 }
 
+                RegionCompleter.shared.tilesFetched(download)
+
                 // Build routing graph
                 var routingDataBuilt = false
                 if request.includeRoutingData {

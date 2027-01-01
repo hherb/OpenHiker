@@ -10,8 +10,10 @@ same code. watchOS downloads no tiles; it receives the completed region from the
 - `RegionCompleter` goes over the incomplete regions when the app comes to the foreground, 15 minutes after an
   incomplete download, at once when an incomplete region is sent to the watch, and every 15 minutes while tiles
   are missing. A pause the server asked for is waited out as long as the app is not restarted.
-- A server that fails tile after tile (#145) is not asked again just because the app is opened: the attempt waits
-  until 15 minutes have passed since then (#153; `RegionTileDownload.serverFailed`).
+- A server that fails tile after tile (#145) is not asked again just because the app is opened or a region is sent
+  to the watch: the attempt waits until 15 minutes have passed since then (#153;
+  `RegionTileDownload.serverFailed`). `RegionCompleter.tilesFetched` records the failure before the routing data is
+  built. Tiles that got no answer do not count, since the network may be back.
 - `TileDownloader.completeRegion` adds the missing tiles to a copy of the region's file, and
   `RegionStorage.saveCompletedTiles` puts the copy in its place in one step. So a map, a transfer to the watch or
   a cancel never meets a half-written file. Apple's SQLite refuses to read a file that was replaced while it was
@@ -23,7 +25,7 @@ same code. watchOS downloads no tiles; it receives the completed region from the
 - The region list says how many tiles are missing and whether the app keeps trying while it is open or cannot get
   them. A problem on the device (full storage, a missing or damaged file) is shown in place of that, with what to
   do about it (#150; `RegionCompleter.problem`, `RegionStorage.completionProblems`). It is kept in memory only,
-  until an attempt works; opening the app makes a new attempt.
+  until an attempt works; opening the app makes a new attempt, unless the server is to be left alone.
 
 ## Checked in a simulator (iPhone 17, iOS 27.0), 2026-12-29
 
@@ -42,4 +44,5 @@ With the real OpenTopoMap server: a region with 4 of 18 tiles had all 18 twelve 
 - An attempt still tries each incomplete region, even if the server failed for the one before. Otherwise a region
   whose tiles the server always fails for would keep the others from being completed.
 - That a server failed is forgotten when the app is restarted. It is also not noticed when fewer than 36 tiles are
-  missing: opening the app then asks for them at once.
+  missing: opening the app then asks for them at once. The 15 minutes hold for all map servers, and a download
+  that succeeds meanwhile does not end them.

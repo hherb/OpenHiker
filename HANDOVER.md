@@ -19,7 +19,7 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
   watch, periodic route sync, and a watchOS toolbar below the map.
 - **Android:** phases 1–5 merged (PRs #14, #20, #26, #33, #34). MapLibre offline maps, A* routing, navigation,
   history, waypoints, export, community routes, cloud-drive sync, settings. Last Android change: 2027-01-01
-  (the download screen's map can be moved and searched).
+  (opening the app leaves a failing tile server alone, #153).
 - **Android region download screen** (`RegionSelectorScreen`, found on a phone). Its map could not be moved: the
   overlay for drawing the area took every gesture, as any Compose sibling with a `pointerInput` does, even an
   idle one. The overlay now has one only after "Select Area", as on iOS, and until the drag ends (iOS: until
@@ -71,7 +71,8 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
   completion asks for its tiles in random order, all zoom levels mixed, so a block of tiles the server always
   fails for cannot keep the others from being asked for. After such an end, opening the app starts no completion
   for 15 minutes (#153): Apple waits out the rest (`RegionCompleter.serverRestEnd`), Android leaves the scheduled
-  work as it is (`isServerResting`). An attempt still tries every region. Kept in memory only.
+  work as it is (`isServerResting`). Tiles without an answer are the network's fault: Apple does not count them,
+  Android goes by the majority of the 36. An attempt still tries every region. Kept in memory only.
   Not covered: on Android an expired cached copy hides the server's wait (#151). A 2xx answer is a tile only if
   the server calls it an image (`Content-Type: image/…`) or it starts with the PNG signature (#142;
   `isTileImage` in `NetworkModule.kt`, same rule as Apple's `TileDownloader.isTileImage`). Any other one, such
@@ -332,10 +333,10 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
 
 | Gate | Command (see `.claude/skills/nextsession/SKILL.md`) | Result |
 |---|---|---|
-| iOS tests (`OpenHikerTests`) | `xcodebuild test … -scheme OpenHiker` on `iPhone 17,OS=27.0` | **256/256 pass** (2027-01-01) |
-| watchOS build | `… -scheme 'OpenHiker Watch App'` on `Apple Watch Ultra 3 (49mm),OS=26.5` | builds (2026-12-31) |
+| iOS tests (`OpenHikerTests`) | `xcodebuild test … -scheme OpenHiker` on `iPhone 17,OS=27.0` | **257/257 pass** (2027-01-01) |
+| watchOS build | `… -scheme 'OpenHiker Watch App'` on `Apple Watch Ultra 3 (49mm),OS=26.5` | builds (2027-01-01) |
 | macOS build | `… -scheme 'OpenHiker macOS' -destination 'platform=macOS'` | builds (2027-01-01) |
-| Android tests | `cd OpenHikerAndroid && ./gradlew test --continue` | all pass (`:core` 360/360, `:app` 388/388 per variant; 2027-01-01) |
+| Android tests | `cd OpenHikerAndroid && ./gradlew test --continue` | all pass (`:core` 360/360, `:app` 389/389 per variant; 2027-01-01) |
 
 The older destinations (iPhone 16 Pro, Apple Watch Ultra 2) only have old runtimes installed (iOS 18.4, watchOS
 11.x), and the iPhone 16 Pro run failed to find a destination (exit 70). CLAUDE.md and the skills now pin current
@@ -419,6 +420,9 @@ and WeatherKit framework build files kept Xcode-generated IDs (`6F81…`), not t
   one. A good next slice; needs a decision on the largest area allowed (Apple has no limit either).
 - #158: Android: the privacy policy and store text leave out most network services.
 - #159: Android region download screen: too little map in landscape.
+- #161: Region completion: Android forgets a map server's pause when a download from another server starts, and a
+  short pause holds back opening the app for about a minute only.
+- #162: The region list does not say why missing tiles could not be fetched.
 - #23: Android service and ViewModel test coverage. Pattern for a ViewModel whose collaborators need a
   Context: an `internal` constructor that takes their flows and functions, and an `@Inject` constructor
   that passes them in (`SyncStatusViewModel`, tested in `SyncStatusViewModelTest`). Register test
