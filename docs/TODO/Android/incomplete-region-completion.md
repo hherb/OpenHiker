@@ -31,10 +31,12 @@ none. Before this change the holes stayed until the user deleted the region and 
   apply if half or more of these tiles got no answer, since the network may be back. It does apply if the server
   ended the requests by asking for a pause, however short (#161).
 - The Regions tab says how many tiles are missing and whether the app keeps trying or cannot get them. After an
-  attempt it also says why the pending ones are still missing (#162; `TileCollection.pendingCause`).
+  attempt it also says why the pending ones are still missing (#162; `TileCollection.pendingCause`). When a
+  download ends and a server's pause still lasts, or an attempt meets one, the incomplete regions say "A map server
+  asked for a pause." there (#166; `notePause`), but not in place of a problem on the device.
 - A problem on the device that keeps a region from being completed (full storage, a missing or damaged file) is
   shown in the Regions tab in place of that note, with what to do about it (#150; `completionProblem`,
-  `RegionRepository.completionProblems`). It is kept in memory only, until an attempt works.
+  `RegionRepository.completionProblems`). It is kept in memory only, until the next attempt.
 - A region whose file does not name its map source (`tile_server`, written since 2026-12-24) is not completed.
   Older versions let the user choose the source but did not record it, so a guess could mix two map styles for
   good. The Regions tab then says that the missing tiles cannot be downloaded.
@@ -50,10 +52,10 @@ the network midway kept its finished batches.
 
 ## Left open
 
-- `completeRegions` has no unit test, the random order of the missing tiles (#145) included: it needs Android
-  SQLite (#120). The pure parts are tested in `CollectTilesTest`, `TileRetryTest`, `RegionRepositoryTest`,
-  `RegionTilesToFetchTest` and `ServerRestTest`, which also covers what a download tells `ServerRest`
-  (`leavingServerAlone`).
+- `completeRegions` has no unit test for the fetching, the random order of the missing tiles (#145) included: it
+  needs Android SQLite (#120). What it does during a pause is tested in `CompleteRegionsPauseTest`. The pure parts
+  are tested in `CollectTilesTest`, `TileRetryTest`, `RegionRepositoryTest`, `RegionTilesToFetchTest` and
+  `ServerRestTest`, which also covers what a download tells `ServerRest` (`leavingServerAlone`).
 - Routing data that could not be built is not tried again, and a download the system kills midway is lost (#147).
 - Tiles the server refused are asked for again as long as others are pending, and a temporary 403 counts as final
   (#149).
@@ -62,9 +64,6 @@ the network midway kept its finished batches.
   shown if the most frequent reason was a final refusal and no failure ended the attempt (the service reports only
   that reason, which does not hold for the pending tiles), if the attempt gave way to a download, or if WorkManager
   stopped it.
-- While a pause lasts, a region that is not tried says "A map server asked for a pause." in the list (#166). That
-  note also takes the place of a problem on the device, such as a full storage, until the next attempt. It has no
-  unit test, as the rest of `completeRegions` (#120).
 - An attempt still tries each incomplete region, even if the server failed for the one before. Otherwise a region
   whose tiles the server always fails for would keep the others from being completed.
 - That a server failed is forgotten when the app's process ends. It is also not noticed when fewer than 36 tiles are

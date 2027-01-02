@@ -280,15 +280,17 @@ final class RegionCompleterTests: XCTestCase {
     /// A pause the server asked for during a download lasts, also if the app is opened while
     /// the download still builds its routing data.
     func testOpeningTheAppDoesNotEndTheServersPause() async throws {
-        try addRegion("Alps", pending: 5)
+        let region = try addRegion("Alps", pending: 5)
         waitsForEver = true
         let completer = makeCompleter { _ in try self.result(pending: 0) }
         let download = try result(pending: 5, serverWait: 3600)
         completer.tilesFetched(download)
         completer.start()
         try await wait(until: { self.waits.count == 1 })
+        try storage.saveRegion(region) // The download lists its region now, without a note
         completer.downloadEnded(download)
         try await wait(until: { self.waits.count == 2 })
+        XCTAssertEqual(storage.completionProblems[region.id], pauseNote)
         XCTAssertEqual(waits, [3600, 3600])
         XCTAssertEqual(tried, [])
     }
@@ -299,6 +301,8 @@ final class RegionCompleterTests: XCTestCase {
         waitsForEver = true
         let completer = makeCompleter { _ in try self.result(pending: 0) }
         completer.leaveServerAlone(for: 3600, rest: true)
+        // A download cancelled meanwhile does not cut the longer pause
+        completer.leaveServerAlone(for: 30, rest: false)
         completer.start()
         try await wait(until: { !self.waits.isEmpty })
         XCTAssertEqual(waits, [3600])
@@ -346,11 +350,67 @@ final class RegionCompleterTests: XCTestCase {
         try await wait(until: { !self.waits.isEmpty })
         XCTAssertEqual(tried, ["First"])
         XCTAssertEqual(waits, [3600])
+        XCTAssertEqual(storage.completionProblems[second.id], pauseNote)
+    }
+
+    /// What the region list says during a pause about a region with 5 tiles to get.
+    private let pauseNote = "5 map tiles are missing. A map server asked for a pause. "
+        + "OpenHiker keeps trying to get them while it is open."
+
+    /// The pause of a download the user started is named at once in place of an older reason
+    /// (#166), but not in place of a problem on the device: the user has to solve that one.
+    func testAPauseIsNamedInTheListButHidesNoProblemOnTheDevice() async throws {
+        let listed = try addRegion("Alps", pending: 5)
+        let onFullDisk = try addRegion("Full", pending: 5, age: 1)
+        let gone = try addRegion("Gone", pending: 5, age: 2)
+        try FileManager.default.removeItem(at: storage.mbtilesURL(for: gone))
+        let completer = makeCompleter { region in
+            if region.name == "Full" { throw CocoaError(.fileWriteOutOfSpace) }
+            self.waitsForEver = true
+            return try self.result(pending: 5)
+        }
+        completer.start()
+        try await wait(until: { !self.waits.isEmpty })
+
+        completer.leaveServerAlone(for: 3600, rest: true)
+        XCTAssertEqual(storage.completionProblems[listed.id], pauseNote)
         XCTAssertEqual(
-            storage.completionProblems[second.id],
-            "5 map tiles are missing. A map server asked for a pause. "
-                + "OpenHiker keeps trying to get them while it is open."
+            storage.completionProblems[onFullDisk.id], RegionCompleter.problem(CocoaError(.fileWriteOutOfSpace))
         )
+        XCTAssertEqual(
+            storage.completionProblems[gone.id], RegionCompleter.problem(TileStoreError.fileNotFound(""))
+        )
+    }
+
+    /// A region that arrived complete from another device while an attempt ran is not said to
+    /// lack tiles when a server then asks for a pause: no attempt would correct that.
+    func testAPauseIsNotNamedForARegionThatIsCompleteMeanwhile() async throws {
+        try addRegion("First", pending: 5)
+        var second = try addRegion("Second", pending: 5, age: 1)
+        second.pendingTiles = 0
+        let complete = second
+        waitsForEver = true
+        let completer = makeCompleter { _ in
+            try self.storage.saveRegion(complete)
+            return try self.result(pending: 5, serverWait: 3600)
+        }
+        completer.start()
+        try await wait(until: { !self.waits.isEmpty })
+        XCTAssertEqual(tried, ["First"])
+        XCTAssertNil(storage.completionProblems[second.id])
+    }
+
+    /// A short pause that still lasts when a download returns is waited out too, although it
+    /// did not end the requests.
+    func testAPauseThatDidNotEndTheRequestsIsWaitedOut() async throws {
+        try addRegion("Alps", pending: 5)
+        let completer = makeCompleter { _ in try self.result(pending: 0) }
+        var download = try result(pending: 5)
+        download.pauseLeft = 50
+        completer.tilesFetched(download)
+        completer.start()
+        try await wait(until: { self.completed == ["Alps"] })
+        XCTAssertEqual(waits, [50])
     }
 
     /// A server that asks for a pause of a month is asked again after five hours (#166).
@@ -361,7 +421,7 @@ final class RegionCompleterTests: XCTestCase {
         completer.tilesFetched(try result(pending: 5, serverWait: 30 * 24 * 3600))
         completer.start()
         try await wait(until: { !self.waits.isEmpty })
-        XCTAssertEqual(waits, [5 * 3600])
+        XCTAssertEqual(waits, [TimeInterval(5 * 3600)])
         XCTAssertEqual(tried, [])
     }
 

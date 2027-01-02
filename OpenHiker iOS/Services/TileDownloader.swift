@@ -53,6 +53,8 @@ struct RegionTileDownload: Sendable {
     /// How many seconds the server is to be left alone. 0 if it did not end the requests by
     /// asking for a pause.
     let serverWait: TimeInterval
+    /// How many seconds a pause still lasts that did not end the requests, or 0 if there is none.
+    var pauseLeft: TimeInterval = 0
     /// Whether the requests ended because the server failed for tile after tile (#145).
     var serverFailed = false
 
@@ -140,8 +142,9 @@ actor TileDownloader {
     private let now: @Sendable () -> ContinuousClock.Instant
 
     /// Told how long to leave the server alone when a download or a completion ends by a throw,
-    /// such as a cancel, and so returns no result that could tell (#165): the seconds its pause
-    /// still lasts, and whether the server ended the requests.
+    /// such as a cancel, and so returns no result that could tell (#165): the seconds (what is
+    /// left of its pause, or the whole pause if that ended the requests), and whether the server
+    /// ended the requests. Not called if the server gave no reason to be left alone.
     private let leaveServerAlone: @Sendable (_ pause: TimeInterval, _ endedRequests: Bool) -> Void
 
     /// Supported tile server configurations.
@@ -319,8 +322,8 @@ actor TileDownloader {
     ///   - sleep: Waits the given number of seconds before a tile is asked for again.
     ///   - now: The clock that a pause the server asked for is measured with.
     ///   - leaveServerAlone: Told how long to leave the server alone when a download or a
-    ///     completion ends by a throw: the seconds its pause still lasts, and whether the server
-    ///     ended the requests. The app tells ``RegionCompleter``.
+    ///     completion ends by a throw: the seconds, and whether the server ended the requests.
+    ///     The app tells ``RegionCompleter``.
     init(
         configuration: URLSessionConfiguration = TileDownloader.makeSessionConfiguration(),
         documentsDirectory: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!,
@@ -500,7 +503,7 @@ actor TileDownloader {
     ///
     /// The download fails if it gets no tile at all. A download that fails or is cancelled
     /// deletes its file; the tiles it fetched stay in the cache, so the next download does not
-    /// fetch them again. It still tells how long the server is to be left alone (#165).
+    /// fetch them again. ``RegionCompleter`` is still told how long to leave the server alone (#165).
     ///
     /// - Parameters:
     ///   - request: The ``RegionSelectionRequest`` specifying the area and zoom levels.
@@ -558,7 +561,8 @@ actor TileDownloader {
         download.reportProgress(.downloading)
         try await addTiles(levels, from: server, to: tileStore, for: download)
 
-        let result = download.result(fileURL: URL(fileURLWithPath: mbtilesPath))
+        var result = download.result(fileURL: URL(fileURLWithPath: mbtilesPath))
+        result.pauseLeft = secondsOfPauseLeft(of: download)
         if let note = result.missingTilesNote { print("Region \(regionId): \(note)") }
         guard result.storedTiles > 0 else {
             throw download.networkError
@@ -576,7 +580,8 @@ actor TileDownloader {
     /// written. The caller puts the copy in its place
     /// (``RegionStorage/saveCompletedTiles(_:for:)``). Every tile that arrives is kept, also
     /// if others are still missing. The requests end as soon as the user starts a download or
-    /// deletes the region. Only one completion may run at a time.
+    /// deletes the region. Only one completion may run at a time. If it throws,
+    /// ``RegionCompleter`` is told how long to leave the server alone (#165).
     ///
     /// - Parameters:
     ///   - region: The region.
@@ -627,7 +632,9 @@ actor TileDownloader {
         defer { tileStore.close() }
         try await addTiles([missing], from: server, to: tileStore, for: download)
         isFinished = true
-        return download.result(fileURL: copy)
+        var result = download.result(fileURL: copy)
+        result.pauseLeft = secondsOfPauseLeft(of: download)
+        return result
     }
 
     /// All tiles of an area, one array for each zoom level.
@@ -777,12 +784,18 @@ actor TileDownloader {
         return left > 0 ? left : nil
     }
 
+    /// How many seconds the last pause of `download` still lasts, also if the server is not asked
+    /// for tiles any more; 0 if it is over or there was none.
+    private func secondsOfPauseLeft(of download: RegionDownload) -> TimeInterval {
+        guard let end = download.pauseEnd else { return 0 }
+        return max(0, now().duration(to: end) / .seconds(1))
+    }
+
     /// Tells ``leaveServerAlone`` what `download`, which ends by a throw, knows about its
     /// server: the pause that still lasts, or the one that ended the requests, and whether the
     /// server ended them. Nothing if the server gave no reason to be left alone.
     private func reportServer(of download: RegionDownload) {
-        let pauseLeft = download.pauseEnd.map { now().duration(to: $0) / .seconds(1) } ?? 0
-        let wait = max(download.serverWait, pauseLeft)
+        let wait = max(download.serverWait, secondsOfPauseLeft(of: download))
         let endedRequests = download.serverWait > 0 || download.serverFailed
         if wait > 0 || endedRequests { leaveServerAlone(wait, endedRequests) }
     }

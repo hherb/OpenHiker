@@ -30,7 +30,10 @@ import java.util.concurrent.TimeUnit
  */
 internal class ServerRest(private val nowMs: () -> Long) {
 
-    /** When the longest pause a server asked for ends; not in the future if there is none. */
+    /**
+     * When the longest pause a server asked for ends, [MAX_PAUSE_HOURS] hours from when it was
+     * asked for at the latest; not in the future if there is none.
+     */
     private var pauseEndMs = nowMs()
 
     /** When the rest after a server ended the requests is over (see [start]); not in the future if there is none. */

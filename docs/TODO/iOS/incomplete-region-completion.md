@@ -33,6 +33,9 @@ same code. watchOS downloads no tiles; it receives the completed region from the
   place of that, with what to do about it (#150; `RegionCompleter.problem`). Both are in
   `RegionStorage.completionProblems`, in memory only, until the next attempt; opening the app makes one, unless the
   server is to be left alone. A region that is saved again, such as a copy from another device, loses its entry.
+  When a server's pause begins, the incomplete regions say "A map server asked for a pause." there (#166;
+  `RegionCompleter.notePause`), also one that is listed during the pause, but not in place of a problem on the
+  device.
 
 ## Checked in a simulator (iPhone 17, iOS 27.0), 2026-12-29
 
@@ -50,8 +53,6 @@ With the real OpenTopoMap server: a region with 4 of 18 tiles had all 18 twelve 
 - No reason is shown if the most frequent reason was a final refusal and no failure ended the attempt (the
   downloader reports only that reason, which does not hold for the pending tiles), or if the attempt gave way to a
   download.
-- While a pause lasts, a region that is not tried says "A map server asked for a pause." in the list (#166). That
-  note also takes the place of a problem on the device, such as a full storage, until the next attempt.
 - With a full storage, each attempt fetches tiles it cannot keep (#154).
 - An attempt still tries each incomplete region, even if the server failed for the one before. Otherwise a region
   whose tiles the server always fails for would keep the others from being completed.
