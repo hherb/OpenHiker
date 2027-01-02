@@ -867,7 +867,8 @@ struct RegionRowView: View {
     /// The region displayed by this row.
     let region: Region
 
-    /// Why the region's missing tiles cannot be added, or `nil` if nothing is known to be wrong.
+    /// Why the last attempt did not complete the region (``RegionStorage/completionProblems``),
+    /// or `nil`.
     let completionProblem: String?
 
     /// Callback invoked when the user taps the transfer button.

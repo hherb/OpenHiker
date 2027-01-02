@@ -49,8 +49,8 @@ import javax.inject.Inject
  * @property fileSizeBytes Size of the MBTiles file on disk.
  * @property fileSizeFormatted Human-readable file size.
  * @property areaKm2 Approximate area in square kilometres.
- * @property completionProblem Why the region's missing tiles cannot be added and what to do
- *   about it, or null if nothing is known to be wrong.
+ * @property completionProblem Why the last attempt did not complete the region, shown in
+ *   place of the missing-tiles note (see [RegionDataSource.completionProblems]), or null.
  */
 data class RegionDisplayItem(
     val metadata: RegionMetadata,
@@ -145,7 +145,7 @@ class RegionListViewModel @Inject constructor(
      * flow which uses [flowOn] with [Dispatchers.IO]).
      *
      * @param metadata The region metadata.
-     * @param completionProblem Why the region's missing tiles cannot be added, or null.
+     * @param completionProblem Why the last attempt did not complete the region, or null.
      * @return A [RegionDisplayItem] with computed display fields.
      */
     private fun computeDisplayItem(metadata: RegionMetadata, completionProblem: String?): RegionDisplayItem {

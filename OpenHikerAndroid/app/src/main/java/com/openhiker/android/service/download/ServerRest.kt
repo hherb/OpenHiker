@@ -23,7 +23,9 @@ import java.util.concurrent.TimeUnit
 /**
  * Remembers how long the map servers are to be left alone, after they asked for a pause or
  * failed. One memory for all servers and all downloads, kept until the app's process ends.
- * Same rules as Apple's `RegionCompleter`. Safe to use from several threads.
+ * Same rules as Apple's `RegionCompleter`; what a download reports differs in one case (see
+ * [leavingServerAlone]): Apple does not report the pause of a download that was cancelled or
+ * failed (#165). Safe to use from several threads.
  *
  * @param nowMs A clock in milliseconds that never jumps and that also runs while the device
  *   sleeps; its origin does not matter.
@@ -33,7 +35,7 @@ internal class ServerRest(private val nowMs: () -> Long) {
     /** When the longest pause a server asked for ends; not in the future if there is none. */
     private var pauseEndMs = nowMs()
 
-    /** When opening the app may ask the servers again; not in the future if it may now. */
+    /** When the rest after a server ended the requests is over (see [start]); not in the future if there is none. */
     private var restEndMs = pauseEndMs
 
     /** Whether a pause still lasts. No incomplete region is then completed. */
@@ -43,8 +45,9 @@ internal class ServerRest(private val nowMs: () -> Long) {
     /**
      * Whether opening the app must not ask a server for tiles: a pause still lasts, or a server
      * ended the requests less than [RegionCompletionWorker.RETRY_MINUTES] minutes ago (see
-     * [start]). In the latter case an attempt that is due still asks it: the server may fail
-     * for the tiles of one region only.
+     * [start]). In the latter case an attempt that runs or is due still tries every region: the
+     * server may fail for the tiles of one region only. A download the user starts is never
+     * held back.
      */
     val isResting: Boolean
         @Synchronized get() = nowMs() < maxOf(pauseEndMs, restEndMs)

@@ -18,7 +18,9 @@
 
 package com.openhiker.android.service.download
 
+import com.openhiker.core.geo.BoundingBox
 import com.openhiker.core.geo.TileCoordinate
+import com.openhiker.core.model.RegionMetadata
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -140,6 +142,26 @@ class CollectTilesTest {
         assertEquals("Busy.", collection(busy).pendingCause)
         assertNull(collection(refused).pendingCause)
         assertNull(collection(null).pendingCause)
+    }
+
+    @Test
+    fun `the region list gets the note with the reason and the new number of pending tiles`() {
+        val region = RegionMetadata(
+            id = "region-a",
+            name = "Innsbruck",
+            boundingBox = BoundingBox(north = 47.30, south = 47.20, east = 11.45, west = 11.35),
+            minZoom = 12,
+            maxZoom = 16,
+            tileCount = 1500,
+            pendingTiles = 9
+        )
+        fun collection(failure: TileFailure?) =
+            TileCollection(stored = 7, failed = 2, pending = 2, failure = failure)
+        assertEquals(
+            "2 map tiles are missing. Busy. OpenHiker keeps trying to get them.",
+            collection(busy).noteWithCause(region)
+        )
+        assertNull(collection(refused).noteWithCause(region))
     }
 
     // --- a server that only fails (#145) ---

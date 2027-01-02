@@ -49,14 +49,19 @@ the network midway kept its finished batches.
 
 - `completeRegions` has no unit test, the random order of the missing tiles (#145) included: it needs Android
   SQLite (#120). The pure parts are tested in `CollectTilesTest`, `TileRetryTest`, `RegionRepositoryTest`,
-  `RegionTilesToFetchTest` and `ServerRestTest`.
+  `RegionTilesToFetchTest` and `ServerRestTest`, which also covers what a download tells `ServerRest`
+  (`leavingServerAlone`).
 - Routing data that could not be built is not tried again, and a download the system kills midway is lost (#147).
 - Tiles the server refused are asked for again as long as others are pending, and a temporary 403 counts as final
   (#149).
-- A problem on the device is forgotten when the app's process ends, and an attempt needs a network. So without
-  one, a restarted app says again that it keeps trying. The reason for missing tiles is forgotten too. It is
-  not shown at all if most tiles were refused for good and no failure ended the attempt: the service reports only
-  the most frequent reason, which does not hold for the pending tiles.
+- A problem on the device is forgotten when the app's process ends, and an attempt needs a network. So without one,
+  a restarted app says again that it keeps trying. The reason for missing tiles is forgotten too. No reason is
+  shown if the most frequent reason was a final refusal and no failure ended the attempt (the service reports only
+  that reason, which does not hold for the pending tiles), if the attempt gave way to a download, or if WorkManager
+  stopped it.
+- While a pause lasts, no region is completed. That is only logged: a skipped region keeps the reason of its own
+  last attempt. A pause has no upper limit (#166).
+- The 15 minutes do not start if the server ended the requests and the tiles then cannot be written (#165).
 - An attempt still tries each incomplete region, even if the server failed for the one before. Otherwise a region
   whose tiles the server always fails for would keep the others from being completed.
 - That a server failed is forgotten when the app's process ends. It is also not noticed when fewer than 36 tiles are

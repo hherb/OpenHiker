@@ -173,12 +173,13 @@ final class RegionCompleter {
         }
     }
 
-    /// Remembers how long the server is to be left alone.
+    /// Remembers how long the server is to be left alone. A pause or a failure also starts the
+    /// rest (``serverRestEnd``).
     ///
     /// - Parameters:
     ///   - wait: The pause that ended the requests, in seconds, or 0 if none did. One that
     ///     already lasts longer is kept.
-    ///   - failed: Whether the server failed for tile after tile (``serverRestEnd``).
+    ///   - failed: Whether the server failed for tile after tile.
     private func leaveServerAlone(for wait: TimeInterval, failed: Bool) {
         if failed || wait > 0 { serverRestEnd = now() + .seconds(Self.retryInterval) }
         guard wait > serverPauseLeft else { return }
@@ -209,7 +210,9 @@ final class RegionCompleter {
     }
 
     /// Makes one attempt to complete each region. A failure is logged, kept for the region
-    /// list and does not stop the others; the next attempt tries that region again.
+    /// list and does not stop the others; the next attempt tries that region again. Why tiles
+    /// are still pending is kept for the list too (#162). Once a server asks for a pause, the
+    /// regions after it wait for the next attempt.
     private func completeRegions() async {
         isCompleting = true
         defer { isCompleting = false }
@@ -233,6 +236,9 @@ final class RegionCompleter {
                 print("Region \(region.id) could not be completed: \(error.localizedDescription)")
                 storage.completionProblems[region.id] = Self.problem(error)
             }
+        }
+        if serverPauseLeft > 0 {
+            print("A map server asked for a pause: the incomplete regions wait another \(Int(serverPauseLeft)) s")
         }
     }
 }

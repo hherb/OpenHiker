@@ -81,7 +81,8 @@ larger region has the map only.
 - Downloads run in the background — you can use other parts of the app
 - If some tiles cannot be had, the region is saved without them. OpenHiker keeps trying to get them in the
   background, also while the app is closed. Opening the app makes it try at once, unless the map server failed
-  for many tiles or asked for a pause less than 15 minutes ago
+  for many tiles or ended the download by asking for a pause less than 15 minutes ago, or a longer pause it
+  asked for is not over yet
 
 <!-- Screenshot: Download bottom sheet -->
 > **[Screenshot placeholder]** *Bottom sheet showing region name "Blue Ridge", tile server OpenTopoMap, zoom 12-16, estimated 3,200 tiles, with a Download button*

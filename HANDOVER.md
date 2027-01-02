@@ -56,8 +56,11 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
   advice to delete the region, so `TileStoreError` carries SQLite's result code (Apple) or the cause (Android).
   After an attempt that left tiles pending, the same entry holds the missing-tiles note with the reason (#162;
   `pendingCause`, `missingTilesNote(cause)`), such as "The map server has a problem (HTTP 503)."; on Android
-  `updateTiles` sets it. Follow-ups: #149 (refused tiles), #154 (full disk on Apple). **Still to do:** see on a real
-  iPhone and watch that a completed region replaces the watch's copy, also while that map is on screen.
+  `updateTiles` sets it. On Apple a region that is saved again, such as a copy from another device, loses its
+  entry (`saveRegion`). Follow-ups: #149 (refused tiles), #154 (full disk on Apple), #165 (the pause of a
+  cancelled or failed download is forgotten, mostly on Apple), #166 (a pause has no upper limit and no note in the
+  list). **Still to do:** see on a real iPhone and watch that a completed region replaces the watch's copy, also
+  while that map is on screen.
 - **Android tiles** (PRs #118, #119). A region download fetches up to 18 tiles at once (6 per host, a new
   request at most every 50 ms; `mapConcurrently`) and writes them in batches of 150, one transaction per
   batch. Browsing and downloading load tiles through one lookup: a downloaded region of the same map source
@@ -82,15 +85,16 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
   fails for cannot keep the others from being asked for. After such an end, opening the app starts no completion
   for 15 minutes (#153): Apple waits out the rest (`RegionCompleter.serverRestEnd`), Android leaves the scheduled
   work as it is (`ServerRest`, which also keeps the longest pause any server asked for). The same holds after a
-  pause that ended the requests, however short (#161). Tiles without an answer are the network's fault: Apple does not
-  count them, Android goes by the majority of the 36. An attempt still tries every region. Kept in memory only. Not
-  covered: on Android an expired cached copy hides the server's wait (#151). A 2xx answer is a tile only if the server
-  calls it an image (`Content-Type: image/…`) or it starts with the PNG signature (#142; `isTileImage` in
-  `NetworkModule.kt`, same rule as Apple's `TileDownloader.isTileImage`). Any other one, such as an error page sent
-  with status 200, is not kept in the disk cache (browsing included), and the download tries it again like an empty
-  tile. An answer cached or stored before this fix is not checked. The last step of a download, adding the region to
-  the list and reporting it complete, cannot be cancelled (`listFinishedRegion`, #129): the save used to throw when a
-  cancel arrived while it wrote, and the download then deleted the files of a region that was already on the list. A
+  pause that ended the requests, however short (#161). Tiles without an answer are the network's fault: Apple does
+  not count them, Android goes by the majority of the 36. After a failure an attempt still tries every region;
+  while a pause lasts it tries none, which is only logged. Kept in memory only. Not covered: on Android an expired
+  cached copy hides the server's wait (#151). A 2xx answer is a tile only if the server calls it an image
+  (`Content-Type: image/…`) or it starts with the PNG signature (#142; `isTileImage` in `NetworkModule.kt`, same
+  rule as Apple's `TileDownloader.isTileImage`). Any other one, such as an error page sent with status 200, is not
+  kept in the disk cache (browsing included), and the download tries it again like an empty tile. An answer cached
+  or stored before this fix is not checked. The last step of a download, adding the region to the list and
+  reporting it complete, cannot be cancelled (`listFinishedRegion`, #129): the save used to throw when a cancel
+  arrived while it wrote, and the download then deleted the files of a region that was already on the list. A
   cancel before that step still removes the files. Details, emulator checks and open points:
   `docs/TODO/Android/shared-tile-lookup.md`. iOS and macOS are not started (see `ROADMAP.md`).
 - **Apple region download** (#135, `TileDownloader`, iOS and macOS) uses the same retry policy
@@ -343,10 +347,10 @@ project in `OpenHikerAndroid/` with modules `core` (pure Kotlin) and `app`.
 
 | Gate | Command (see `.claude/skills/nextsession/SKILL.md`) | Result |
 |---|---|---|
-| iOS tests (`OpenHikerTests`) | `xcodebuild test … -scheme OpenHiker` on `iPhone 17,OS=27.0` | **263/263 pass** (2027-01-02) |
+| iOS tests (`OpenHikerTests`) | `xcodebuild test … -scheme OpenHiker` on `iPhone 17,OS=27.0` | **265/265 pass** (2027-01-02) |
 | watchOS build | `… -scheme 'OpenHiker Watch App'` on `Apple Watch Ultra 3 (49mm),OS=26.5` | builds (2027-01-02) |
 | macOS build | `… -scheme 'OpenHiker macOS' -destination 'platform=macOS'` | builds (2027-01-02) |
-| Android tests | `cd OpenHikerAndroid && ./gradlew test --continue` | all pass (`:core` 365/365, `:app` 400/400 per variant; 2027-01-02) |
+| Android tests | `cd OpenHikerAndroid && ./gradlew test --continue` | all pass (`:core` 365/365, `:app` 404/404 per variant; 2027-01-02) |
 
 The older destinations (iPhone 16 Pro, Apple Watch Ultra 2) only have old runtimes installed (iOS 18.4, watchOS
 11.x), and the iPhone 16 Pro run failed to find a destination (exit 70). CLAUDE.md and the skills now pin current

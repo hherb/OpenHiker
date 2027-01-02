@@ -18,6 +18,8 @@
 
 package com.openhiker.android.service.download
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -30,6 +32,13 @@ class ServerRestTest {
     private val rest = ServerRest { nowMs }
     private val restMs = RegionCompletionWorker.RETRY_MINUTES * 60_000
     private val hourMs = 60 * 60_000L
+
+    /** The gate of a download, on the same clock as [rest]. */
+    private fun gate() = TileServerGate(startIntervalMs = 50, nowMs = { nowMs })
+
+    /** What a download returns that left a tile to get. */
+    private fun collection(endedByServer: Boolean) =
+        TileCollection(stored = 0, failed = 1, pending = 1, failure = null, endedByServer = endedByServer)
 
     @Test
     fun `a server that gave no reason may be asked at once`() {
@@ -80,5 +89,36 @@ class ServerRestTest {
     fun `a pause without end does not overflow`() {
         rest.pause(Long.MAX_VALUE)
         assertEquals(listOf(true, true), listOf(rest.isPaused, rest.isResting))
+    }
+
+    // --- what a download tells it (leavingServerAlone) ---
+
+    @Test
+    fun `the pause of a download's gate lasts although a later download has none`() = runTest {
+        leavingServerAlone(rest, gate().apply { pause(hourMs) }) { collection(endedByServer = false) }
+        leavingServerAlone(rest, gate()) { collection(endedByServer = false) }
+        nowMs += hourMs - 1
+        assertTrue(rest.isPaused)
+        nowMs += 1
+        assertFalse(rest.isPaused)
+    }
+
+    @Test
+    fun `the pause of a cancelled download is remembered too`() = runTest {
+        val gate = gate().apply { pause(hourMs) }
+        val outcome = runCatching { leavingServerAlone(rest, gate) { throw CancellationException("cancelled") } }
+        assertTrue(outcome.exceptionOrNull() is CancellationException)
+        assertTrue(rest.isPaused)
+    }
+
+    @Test
+    fun `only a download the server ended starts the rest`() = runTest {
+        leavingServerAlone(rest, gate()) { collection(endedByServer = false) }
+        assertFalse(rest.isResting)
+        assertEquals(
+            collection(endedByServer = true),
+            leavingServerAlone(rest, gate()) { collection(endedByServer = true) }
+        )
+        assertEquals(listOf(false, true), listOf(rest.isPaused, rest.isResting))
     }
 }

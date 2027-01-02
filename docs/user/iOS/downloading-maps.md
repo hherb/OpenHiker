@@ -72,12 +72,12 @@ A tile that fails because of the network or a busy server is asked for again up 
 tiles still cannot be had, or the network is lost midway, the region is saved without them, and an alert
 says how many are missing and why. You do not have to download it again: OpenHiker keeps trying to get them
 while it is open. The region list shows how many are still missing and, once OpenHiker has tried again, why
-it did not get them, for example because the map server has a problem. If your device is the problem, the list
-says so instead, with what to do: free some space when the storage is full, or delete the region and download
-it again when its map file is missing or damaged.
+it did not get them, for example because the map server has a problem. If your device is the problem, the
+list says so instead, with what to do: free some space when the storage is full, or delete the region and
+download it again when its map file is missing or damaged.
 
-If the map server fails for many tiles or asks for a pause, OpenHiker waits at least 15 minutes before it tries
-again by itself, also if you open the app again.
+If the map server fails for many tiles, or asks for a pause that OpenHiker cannot wait out, OpenHiker waits
+at least 15 minutes before it tries again by itself, also if you open the app again.
 
 If no tile arrives at all, the download fails and an alert says why. Without a connection this can take up
 to five minutes. Start the download again when you are back online.

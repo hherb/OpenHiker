@@ -206,7 +206,8 @@ class RegionRepository internal constructor(
      * @param pendingTiles How many missing tiles are worth another try.
      * @param newFile The file with the added tiles, or null if none was added. It is left
      *   where it is if the region is not listed any more.
-     * @param problem Why tiles are still missing, for the user, or null if there is nothing to tell.
+     * @param problem Why tiles are still missing, for the user, or null if there is nothing to
+     *   tell. Not kept for a region that is not listed any more.
      * @throws IOException As for [save], or if the file cannot be replaced.
      */
     suspend fun updateTiles(
@@ -216,10 +217,10 @@ class RegionRepository internal constructor(
         newFile: File? = null,
         problem: String? = null
     ) = withContext(Dispatchers.IO) {
+        var isListed = false
         update { list ->
-            if (newFile != null && list.any { it.id == regionId } &&
-                !newFile.renameTo(File(mbtilesPath(regionId)))
-            ) {
+            isListed = list.any { it.id == regionId }
+            if (newFile != null && isListed && !newFile.renameTo(File(mbtilesPath(regionId)))) {
                 throw IOException("Cannot replace the tile file of region $regionId")
             }
             list.map { region ->
@@ -230,7 +231,9 @@ class RegionRepository internal constructor(
                 }
             }
         }
-        _completionProblems.update { if (problem == null) it - regionId else it + (regionId to problem) }
+        _completionProblems.update {
+            if (problem == null || !isListed) it - regionId else it + (regionId to problem)
+        }
     }
 
     /**

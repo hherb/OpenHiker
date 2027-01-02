@@ -182,6 +182,8 @@ class RegionStorage: ObservableObject {
     ///
     /// If a region with the same ID already exists, it is replaced. The updated
     /// list is written to the JSON metadata file and the ``regions`` property is refreshed.
+    /// The region's entry in ``completionProblems`` ends: it tells about the region as it
+    /// was, and a complete copy from another device is never completed again.
     ///
     /// - Parameter region: The ``Region`` to save.
     /// - Throws: ``RegionListError`` when the stored list cannot be read or the new one
@@ -191,6 +193,7 @@ class RegionStorage: ObservableObject {
             all.removeAll { $0.id == region.id }
             all.append(region)
         }
+        onMain { self.completionProblems[region.id] = nil }
     }
 
     /// Adds a region whose download just ended to the list, or deletes its files (#140).

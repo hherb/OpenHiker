@@ -127,6 +127,7 @@ class RegionRepositoryTest {
         assertEquals(mapOf("region-b" to "The map file is missing."), repo.completionProblems.value)
 
         repo.updateTiles("region-b", tileCount = 1600, pendingTiles = 7, problem = "The server is busy.")
+        repo.updateTiles("deleted meanwhile", tileCount = 1, pendingTiles = 1, problem = "The server is busy.")
         assertEquals(mapOf("region-b" to "The server is busy."), repo.completionProblems.value)
     }
 

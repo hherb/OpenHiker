@@ -1001,6 +1001,7 @@ final class TileDownloaderTests: XCTestCase {
         let completed = try await makeDownloader().completeRegion(region(first, 0...1), fileURL: first.fileURL)
 
         XCTAssertEqual(completed.pendingTiles, 2)
+        XCTAssertNil(completed.pendingCause, "giving way is no reason for the region list")
         XCTAssertEqual(StubTileServer.requests.filter { $0.hasPrefix("/1/") }, [])
         download.cancel()
         _ = await download.result
@@ -1016,6 +1017,7 @@ final class TileDownloaderTests: XCTestCase {
             .completeRegion(region(first, 0...1), fileURL: first.fileURL)
         XCTAssertEqual(StubTileServer.requests.filter { $0 == gaps[0] }.count, 1, line: line)
         XCTAssertGreaterThanOrEqual(completed.pendingTiles, 1, line: line)
+        XCTAssertNil(completed.pendingCause, line: line)
     }
 
     /// A completion that runs already gives way too.

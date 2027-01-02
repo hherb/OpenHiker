@@ -145,7 +145,37 @@ internal data class TileCollection(
      * completion may have given way to a download.
      */
     val pendingCause: String? get() = failure?.takeIf { it.mayChange && it != INTERRUPTED }?.cause
+
+    /**
+     * What the region list shows for [region] after this attempt (#162): its missing-tiles note
+     * with [pendingCause] and the new number of pending tiles, or null if there is no cause to
+     * name.
+     */
+    fun noteWithCause(region: RegionMetadata): String? =
+        pendingCause?.let { region.copy(pendingTiles = pending).missingTilesNote(it) }
 }
+
+/**
+ * Runs [collect] and then tells [rest] how long the server is to be left alone (#161): for
+ * the pause that [gate] still holds, also if the fetching was cancelled or failed, and for
+ * the retry time if the server ended the requests.
+ *
+ * @param rest The memory that outlives the download.
+ * @param gate The gate that spaced the requests of [collect].
+ * @param collect Fetches the tiles.
+ * @return What [collect] returned.
+ */
+internal suspend fun leavingServerAlone(
+    rest: ServerRest,
+    gate: TileServerGate,
+    collect: suspend () -> TileCollection
+): TileCollection =
+    try {
+        collect().also { if (it.endedByServer) rest.start() }
+    } finally {
+        // Also after a cancel
+        rest.pause(gate.pauseLeftMs)
+    }
 
 /**
  * Gathers a region's tiles in two passes and hands them on in batches.
@@ -341,10 +371,10 @@ private val NO_ANSWER = TileFailure(
 )
 
 /**
- * Ends a completion that gives way to a download the user started. Only logged, see
- * [TileCollection.pendingCause].
+ * Ends a completion that gives way to a download the user started, or whose region was
+ * deleted. Only logged, see [TileCollection.pendingCause].
  */
-internal val INTERRUPTED = TileFailure("Another download started.", "", mayChange = true)
+internal val INTERRUPTED = TileFailure("Another download started or the region was deleted.", "", mayChange = true)
 
 /**
  * Tells the user why tiles are missing and what to do about it. Same texts as Apple's
@@ -727,7 +757,8 @@ class TileDownloadService @Inject constructor(
 
     /**
      * Fetches [tiles] into an open region file, as [collectTiles] describes. Afterwards
-     * [RegionCompletionWorker.serverRest] knows how long the server is to be left alone.
+     * [RegionCompletionWorker.serverRest] knows how long the server is to be left alone (see
+     * [leavingServerAlone]).
      *
      * @param tiles The tiles to fetch.
      * @param tileServer The tile server to fetch them from.
@@ -744,28 +775,23 @@ class TileDownloadService @Inject constructor(
         store: WritableTileStore,
         mayAsk: () -> Boolean = { true },
         onTileStored: (tile: TileCoordinate, stored: Int) -> Unit = { _, _ -> }
-    ): TileCollection {
-        try {
-            return collectTiles(
-                tiles = tiles,
-                localTile = { tile -> localTile(tile, tileServer) },
-                fetchTile = { tile ->
-                    if (mayAsk()) {
-                        fetchTileWithRetry(httpClient, tileServer.buildTileUrl(tile.x, tile.y, tile.z), gate)
-                    } else {
-                        TileFetch.Missing(INTERRUPTED, endsDownload = true)
-                    }
-                },
-                maxInFlight = httpClient.dispatcher.maxRequests,
-                startIntervalMs = RATE_LIMIT_DELAY_MS,
-                batchSize = TILES_PER_BATCH,
-                writeBatch = store::insertTiles,
-                onTileStored = onTileStored
-            ).also { if (it.endedByServer) RegionCompletionWorker.serverRest.start() }
-        } finally {
-            // Also after a cancel
-            RegionCompletionWorker.serverRest.pause(gate.pauseLeftMs)
-        }
+    ): TileCollection = leavingServerAlone(RegionCompletionWorker.serverRest, gate) {
+        collectTiles(
+            tiles = tiles,
+            localTile = { tile -> localTile(tile, tileServer) },
+            fetchTile = { tile ->
+                if (mayAsk()) {
+                    fetchTileWithRetry(httpClient, tileServer.buildTileUrl(tile.x, tile.y, tile.z), gate)
+                } else {
+                    TileFetch.Missing(INTERRUPTED, endsDownload = true)
+                }
+            },
+            maxInFlight = httpClient.dispatcher.maxRequests,
+            startIntervalMs = RATE_LIMIT_DELAY_MS,
+            batchSize = TILES_PER_BATCH,
+            writeBatch = store::insertTiles,
+            onTileStored = onTileStored
+        )
     }
 
     /**
@@ -789,6 +815,11 @@ class TileDownloadService @Inject constructor(
                 // A region that stays incomplete must not keep the ones after it waiting
                 .map { region -> mayComplete() && completeRegion(region) }
                 .all { it }
+                .also { done ->
+                    if (!done && RegionCompletionWorker.serverRest.isPaused) {
+                        Log.i(TAG, "A map server asked for a pause: the incomplete regions wait until it is over")
+                    }
+                }
         }
     }
 
@@ -802,7 +833,8 @@ class TileDownloadService @Inject constructor(
      * file open, and MapLibre reads it with an SQLite of its own: a write to the file by
      * Android's SQLite could make such a read fail and end the app.
      *
-     * A problem on the device is reported to the repository, which the region list shows.
+     * A problem on the device, or why the server or the network left tiles pending (#162), is
+     * reported to the repository, which the region list shows.
      *
      * @return True if no tile is left that is worth another try. Also true if the region's
      *   file is gone or its tile server is unknown, because trying again cannot help then.
@@ -858,7 +890,7 @@ class TileDownloadService @Inject constructor(
             }
             regionRepository.updateTiles(
                 region.id, storedTiles.size + result.stored, result.pending, copy.takeIf { result.stored > 0 },
-                problem = result.pendingCause?.let { region.copy(pendingTiles = result.pending).missingTilesNote(it) }
+                problem = result.noteWithCause(region)
             )
             Log.i(TAG, "Region ${region.id}: ${result.stored} missing tiles added, ${result.pending} to go. " +
                 result.failure?.cause.orEmpty())

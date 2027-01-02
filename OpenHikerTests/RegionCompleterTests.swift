@@ -306,6 +306,20 @@ final class RegionCompleterTests: XCTestCase {
         XCTAssertEqual(tried, [])
     }
 
+    /// A download that got no tile because of a short pause leaves the server alone for the
+    /// interval too (#161).
+    func testAShortPauseCountsAfterAFailedDownload() async throws {
+        try addRegion("Alps", pending: 5)
+        waitsForEver = true
+        let completer = makeCompleter { _ in try self.result(pending: 0) }
+        completer.downloadFailed(TileDownloadError.noTiles(total: 4, reason: "", serverWait: 60, serverFailed: false))
+        clock += .seconds(300)
+        completer.start()
+        try await wait(until: { !self.waits.isEmpty })
+        XCTAssertEqual(waits, [RegionCompleter.retryInterval - 300])
+        XCTAssertEqual(tried, [])
+    }
+
     /// A server that only failed is asked again after the interval, not whenever the app is
     /// opened (#153). It does not keep the other regions from being tried.
     func testOpeningTheAppDoesNotAskAFailingServerAgainAtOnce() async throws {
@@ -345,8 +359,9 @@ final class RegionCompleterTests: XCTestCase {
         XCTAssertEqual(tried, ["Alps"])
     }
 
-    /// The same after a download the user started, with or without a tile (#153). It counts
-    /// from the failure, not from the end of the routing build that follows.
+    /// A server that failed during a download the user started is not asked at once either,
+    /// with or without a tile (#153). It counts from the failure, not from the end of the
+    /// routing build that follows.
     func testAServerThatFailedDuringADownloadIsNotAskedAtOnceEither() async throws {
         try addRegion("Alps", pending: 5)
         waitsForEver = true
