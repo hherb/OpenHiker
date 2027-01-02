@@ -13,7 +13,8 @@ same code. watchOS downloads no tiles; it receives the completed region from the
 - A server that fails tile after tile (#145) is not asked again just because the app is opened or a region is sent
   to the watch: the attempt waits until 15 minutes have passed since then (#153;
   `RegionTileDownload.serverFailed`). `RegionCompleter.tilesFetched` records the failure before the routing data is
-  built. Tiles that got no answer do not count, since the network may be back.
+  built. Tiles that got no answer do not count, since the network may be back. The same holds for a server that
+  ended the requests by asking for a pause, however short (#161).
 - `TileDownloader.completeRegion` adds the missing tiles to a copy of the region's file, and
   `RegionStorage.saveCompletedTiles` puts the copy in its place in one step. So a map, a transfer to the watch or
   a cancel never meets a half-written file. Apple's SQLite refuses to read a file that was replaced while it was
@@ -23,9 +24,11 @@ same code. watchOS downloads no tiles; it receives the completed region from the
 - A region with no tile left to get is sent to the watch again. The watch replaces its old copy, and a map that is
   on screen shows the new tiles. A region the watch asks for is completed too (#141).
 - The region list says how many tiles are missing and whether the app keeps trying while it is open or cannot get
-  them. A problem on the device (full storage, a missing or damaged file) is shown in place of that, with what to
-  do about it (#150; `RegionCompleter.problem`, `RegionStorage.completionProblems`). It is kept in memory only,
-  until an attempt works; opening the app makes a new attempt, unless the server is to be left alone.
+  them. After an attempt it also says why the pending ones are still missing (#162;
+  `RegionTileDownload.pendingCause`). A problem on the device (full storage, a missing or damaged file) is shown in
+  place of that, with what to do about it (#150; `RegionCompleter.problem`). Both are in
+  `RegionStorage.completionProblems`, in memory only, until the next attempt; opening the app makes one, unless the
+  server is to be left alone. A region that is saved again, such as a copy from another device, loses its entry.
 
 ## Checked in a simulator (iPhone 17, iOS 27.0), 2026-12-29
 
@@ -40,6 +43,12 @@ With the real OpenTopoMap server: a region with 4 of 18 tiles had all 18 twelve 
 - Routing data that could not be built is not tried again, and a download the system kills midway is lost (#147).
 - Tiles the server refused are asked for again as long as others are pending, and a temporary 403 counts as final
   (#149).
+- No reason is shown if the most frequent reason was a final refusal and no failure ended the attempt (the
+  downloader reports only that reason, which does not hold for the pending tiles), or if the attempt gave way to a
+  download.
+- While a pause lasts, no region is completed. That is only logged: a skipped region keeps the reason of its own
+  last attempt. A pause has no upper limit (#166).
+- The pause of a download that is cancelled or fails is forgotten. Android keeps it (#165).
 - With a full storage, each attempt fetches tiles it cannot keep (#154).
 - An attempt still tries each incomplete region, even if the server failed for the one before. Otherwise a region
   whose tiles the server always fails for would keep the others from being completed.

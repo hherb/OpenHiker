@@ -45,8 +45,9 @@ interface RegionDataSource {
     val loadError: StateFlow<String?>
 
     /**
-     * Why regions could not be completed because of a problem on this device, such as a full
-     * disk, by region id. Shown in place of [RegionMetadata.missingTilesNote].
+     * Why the last attempt did not complete a region, by region id: a problem on this device,
+     * such as a full disk, or the missing-tiles note with what the server or the network did
+     * (#162). Shown in place of [RegionMetadata.missingTilesNote].
      */
     val completionProblems: StateFlow<Map<String, String>>
 

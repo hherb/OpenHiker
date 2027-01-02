@@ -64,8 +64,9 @@ class RegionStorage: ObservableObject {
     /// list is never written over. The region lists show it.
     @Published private(set) var loadError: String?
 
-    /// Why regions could not be completed because of a problem on this device, such as a full
-    /// disk, by region id (#150). The region lists show it in place of
+    /// Why the last attempt did not complete a region, by region id: a problem on this device,
+    /// such as a full disk (#150), or ``Region/missingTilesNote(cause:)`` with what the server
+    /// or the network did (#162). The region lists show it in place of
     /// ``Region/missingTilesNote``. ``RegionCompleter`` sets it at every attempt; it is not
     /// stored, because a full disk could not take it and the app tries again when it is opened.
     @Published var completionProblems: [UUID: String] = [:]
@@ -181,6 +182,8 @@ class RegionStorage: ObservableObject {
     ///
     /// If a region with the same ID already exists, it is replaced. The updated
     /// list is written to the JSON metadata file and the ``regions`` property is refreshed.
+    /// The region's entry in ``completionProblems`` ends: it tells about the region as it
+    /// was, and a complete copy from another device is never completed again.
     ///
     /// - Parameter region: The ``Region`` to save.
     /// - Throws: ``RegionListError`` when the stored list cannot be read or the new one
@@ -190,6 +193,7 @@ class RegionStorage: ObservableObject {
             all.removeAll { $0.id == region.id }
             all.append(region)
         }
+        onMain { self.completionProblems[region.id] = nil }
     }
 
     /// Adds a region whose download just ended to the list, or deletes its files (#140).

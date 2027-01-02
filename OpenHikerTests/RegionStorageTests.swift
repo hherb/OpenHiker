@@ -411,6 +411,37 @@ final class RegionStorageTests: XCTestCase {
         XCTAssertEqual(
             listed.missingTilesNote, "7 map tiles are missing. OpenHiker keeps trying to get them while it is open."
         )
+        XCTAssertEqual(
+            listed.missingTilesNote(cause: "The server is busy."),
+            "7 map tiles are missing. The server is busy. OpenHiker keeps trying to get them while it is open."
+        )
+        listed.pendingTiles = 1
+        XCTAssertEqual(
+            listed.missingTilesNote(cause: "The server is busy."),
+            "1 map tile is missing. The server is busy. OpenHiker keeps trying to get it while it is open."
+        )
+        listed.pendingTiles = 0
+        XCTAssertEqual(
+            listed.missingTilesNote(cause: "The server is busy."), "2 map tiles are missing and cannot be downloaded."
+        )
+        listed.tileCount = total
+        XCTAssertNil(listed.missingTilesNote(cause: "The server is busy."))
+    }
+
+    /// A region that is saved again loses its entry in the completion problems. The entry
+    /// counts the tiles of the region as it was, and another device may send a complete copy,
+    /// which is never completed again.
+    func testSavingARegionAgainEndsItsCompletionProblem() throws {
+        let storage = RegionStorage(documentsDirectory: tempDir)
+        var received = region("Received")
+        let other = region("Other", age: 100)
+        try storage.saveRegion(received)
+        try storage.saveRegion(other)
+        storage.completionProblems = [received.id: "7 map tiles are missing.", other.id: "The storage is full."]
+
+        received.pendingTiles = 0
+        try storage.saveRegion(received)
+        XCTAssertEqual(storage.completionProblems, [other.id: "The storage is full."])
     }
 
     /// A delete removes the region's map file and routing database, and no other region's.

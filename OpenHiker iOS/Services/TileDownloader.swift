@@ -56,6 +56,14 @@ struct RegionTileDownload: Sendable {
     /// Whether the requests ended because the server failed for tile after tile (#145).
     var serverFailed = false
 
+    /// Why the tiles that are worth another try are missing, for the region list (#162). `nil`
+    /// if ``failure`` does not say: the most frequent reason may be that the server refused
+    /// others for good, and a completion may have given way to a download.
+    var pendingCause: String? {
+        guard let failure, failure.mayChange, failure != TileDownloader.interrupted else { return nil }
+        return failure.cause
+    }
+
     /// Tells the user how many tiles are missing and why, or `nil` if the file holds them all.
     var missingTilesNote: String? {
         guard storedTiles < totalTiles else { return nil }
@@ -390,8 +398,8 @@ actor TileDownloader {
     )
 
     /// Ends a completion that gives way to a download the user started, or whose region was
-    /// deleted. Only logged.
-    private static let interrupted = TileFailure(
+    /// deleted. Only logged, see ``RegionTileDownload/pendingCause``.
+    static let interrupted = TileFailure(
         cause: "Another download started or the region was deleted.", advice: "", mayChange: true
     )
 

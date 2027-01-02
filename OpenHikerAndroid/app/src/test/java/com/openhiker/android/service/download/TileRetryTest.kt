@@ -331,6 +331,7 @@ class TileRetryTest {
         val result = ask(status(429).setHeader("Retry-After", "3600"), gate = gate)
         assertEquals(TileFetch.Missing(tileFailure(429, 3_600_000), endsDownload = true), result)
         assertTrue("the next attempt must wait too", gate.isPaused)
+        assertEquals(3_600_000L, gate.pauseLeftMs)
         assertEquals(1, server.requestCount)
     }
 
@@ -339,7 +340,7 @@ class TileRetryTest {
         val gate = gate()
         val busy = status(429)
         assertTrue((ask(busy, busy, busy, busy, gate = gate) as TileFetch.Missing).endsDownload)
-        assertTrue(gate.isPaused)
+        assertEquals(60_000L, gate.pauseLeftMs)
     }
 
     @Test

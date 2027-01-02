@@ -55,6 +55,10 @@ internal class TileServerGate(
     val isPaused: Boolean
         @Synchronized get() = nowMs() < pausedUntilMs
 
+    /** How many milliseconds the server's pause still lasts; 0 if there is none. */
+    val pauseLeftMs: Long
+        @Synchronized get() = (pausedUntilMs - nowMs()).coerceAtLeast(0)
+
     /** Suspends until a request may be sent. */
     suspend fun awaitTurn() {
         // A pause may begin while this request waits, so look again afterwards

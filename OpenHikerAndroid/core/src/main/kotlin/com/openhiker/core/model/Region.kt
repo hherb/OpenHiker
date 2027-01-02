@@ -126,14 +126,24 @@ data class RegionMetadata(
      * Tells the user that tiles are missing and whether the app tries to get them, or null if
      * the region has them all.
      */
-    val missingTilesNote: String?
-        get() = when {
-            tilesToFetch == 1 -> "1 map tile is missing. OpenHiker keeps trying to get it."
-            tilesToFetch > 0 -> "$tilesToFetch map tiles are missing. OpenHiker keeps trying to get them."
+    val missingTilesNote: String? get() = missingTilesNote(cause = null)
+
+    /**
+     * [missingTilesNote] with the reason why the last attempt did not get the tiles (#162).
+     *
+     * @param cause The reason, as a sentence, or null if it is not known. Left out if the app
+     *   does not try again.
+     */
+    fun missingTilesNote(cause: String?): String? {
+        val why = cause?.let { " $it" }.orEmpty()
+        return when {
+            tilesToFetch == 1 -> "1 map tile is missing.$why OpenHiker keeps trying to get it."
+            tilesToFetch > 0 -> "$tilesToFetch map tiles are missing.$why OpenHiker keeps trying to get them."
             missingTiles == 1 -> "1 map tile is missing and cannot be downloaded."
             missingTiles > 0 -> "$missingTiles map tiles are missing and cannot be downloaded."
             else -> null
         }
+    }
 
     /** Every tile the region should have, lowest zoom level first. */
     fun allTiles(): List<TileCoordinate> =
