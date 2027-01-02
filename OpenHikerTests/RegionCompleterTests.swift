@@ -298,8 +298,7 @@ final class RegionCompleterTests: XCTestCase {
         try addRegion("Alps", pending: 5)
         waitsForEver = true
         let completer = makeCompleter { _ in try self.result(pending: 0) }
-        completer.downloadFailed(URLError(.timedOut))
-        completer.downloadFailed(TileDownloadError.noTiles(total: 4, reason: "", serverWait: 3600, serverFailed: false))
+        completer.leaveServerAlone(for: 3600, rest: true)
         completer.start()
         try await wait(until: { !self.waits.isEmpty })
         XCTAssertEqual(waits, [3600])
@@ -312,11 +311,57 @@ final class RegionCompleterTests: XCTestCase {
         try addRegion("Alps", pending: 5)
         waitsForEver = true
         let completer = makeCompleter { _ in try self.result(pending: 0) }
-        completer.downloadFailed(TileDownloadError.noTiles(total: 4, reason: "", serverWait: 60, serverFailed: false))
+        completer.leaveServerAlone(for: 60, rest: true)
         clock += .seconds(300)
         completer.start()
         try await wait(until: { !self.waits.isEmpty })
         XCTAssertEqual(waits, [RegionCompleter.retryInterval - 300])
+        XCTAssertEqual(tried, [])
+    }
+
+    /// A download that was cancelled while it waited for the server leaves the rest of the
+    /// pause behind (#165). The server did not end the requests, so the interval does not count.
+    func testThePauseOfACancelledDownloadIsWaitedOut() async throws {
+        try addRegion("Alps", pending: 5)
+        let completer = makeCompleter { _ in try self.result(pending: 0) }
+        completer.leaveServerAlone(for: 30, rest: false)
+        completer.start()
+        try await wait(until: { self.completed == ["Alps"] })
+        XCTAssertEqual(waits, [30])
+    }
+
+    /// An attempt that ends by a throw after its server asked for a pause leaves the server
+    /// alone too (#165), and the region list says why the regions after it were not tried (#166).
+    func testThePauseOfAnAttemptThatThrewHoldsBackTheOtherRegions() async throws {
+        try addRegion("First", pending: 5)
+        let second = try addRegion("Second", pending: 5, age: 1)
+        waitsForEver = true
+        var completer: RegionCompleter!
+        completer = makeCompleter { _ in
+            // What the downloader does when it ends by a throw
+            completer.leaveServerAlone(for: 3600, rest: true)
+            throw CocoaError(.fileWriteOutOfSpace)
+        }
+        completer.start()
+        try await wait(until: { !self.waits.isEmpty })
+        XCTAssertEqual(tried, ["First"])
+        XCTAssertEqual(waits, [3600])
+        XCTAssertEqual(
+            storage.completionProblems[second.id],
+            "5 map tiles are missing. A map server asked for a pause. "
+                + "OpenHiker keeps trying to get them while it is open."
+        )
+    }
+
+    /// A server that asks for a pause of a month is asked again after five hours (#166).
+    func testAPauseIsRememberedForFiveHoursAtMost() async throws {
+        try addRegion("Alps", pending: 5)
+        waitsForEver = true
+        let completer = makeCompleter { _ in try self.result(pending: 0) }
+        completer.tilesFetched(try result(pending: 5, serverWait: 30 * 24 * 3600))
+        completer.start()
+        try await wait(until: { !self.waits.isEmpty })
+        XCTAssertEqual(waits, [5 * 3600])
         XCTAssertEqual(tried, [])
     }
 
@@ -379,9 +424,7 @@ final class RegionCompleterTests: XCTestCase {
         XCTAssertEqual(waits, [interval - 300, interval, interval - 300])
 
         let afterFailure = makeCompleter { _ in try self.result(pending: 0) }
-        afterFailure.downloadFailed(
-            TileDownloadError.noTiles(total: 64, reason: "", serverWait: 0, serverFailed: true)
-        )
+        afterFailure.leaveServerAlone(for: 0, rest: true)
         afterFailure.start()
         try await wait(until: { self.waits.count == 4 })
         XCTAssertEqual(waits.last, interval)

@@ -48,6 +48,16 @@ final class RegionCompleter {
     /// failed for tile after tile or ended the requests by asking for a pause.
     static let retryInterval: TimeInterval = 15 * 60
 
+    /// Longest pause of a map server that is remembered, in seconds: 5 hours (#166). A server
+    /// that asks for more, by mistake or on purpose, would else keep all regions from being
+    /// completed until the app ends. Android's background work waits as long at most between
+    /// two attempts, and remembers no more either (`ServerRest`).
+    static let maxServerPause: TimeInterval = 5 * 60 * 60
+
+    /// Why a region was not tried while a pause lasts, for the region list (#166). Another
+    /// region's server may have asked for it. Android has the same text.
+    static let pauseCause = "A map server asked for a pause."
+
     /// Holds the regions and their files.
     private let storage: RegionStorage
 
@@ -151,7 +161,7 @@ final class RegionCompleter {
     ///
     /// - Parameter download: What ``TileDownloader`` returned.
     func tilesFetched(_ download: RegionTileDownload) {
-        leaveServerAlone(for: download.serverWait, failed: download.serverFailed)
+        leaveServerAlone(for: download.serverWait, rest: download.serverWait > 0 || download.serverFailed)
     }
 
     /// Plans an attempt if a download left tiles missing. Not at once: the server or the
@@ -164,24 +174,21 @@ final class RegionCompleter {
         start(after: Self.retryInterval)
     }
 
-    /// Remembers to leave the server alone when a download failed because of it.
+    /// Remembers how long the server is to be left alone.
     ///
-    /// - Parameter error: What ``TileDownloader/downloadRegion(_:server:progress:)`` threw.
-    func downloadFailed(_ error: Error) {
-        if case TileDownloadError.noTiles(_, _, let serverWait, let serverFailed) = error {
-            leaveServerAlone(for: serverWait, failed: serverFailed)
-        }
-    }
-
-    /// Remembers how long the server is to be left alone. A pause or a failure also starts the
-    /// rest (``serverRestEnd``).
+    /// ``TileDownloader`` calls it when a download or an attempt ends by a throw, such as a
+    /// cancel, no tile at all or a failed write: such a one returns no result for
+    /// ``tilesFetched(_:)`` (#165).
     ///
     /// - Parameters:
-    ///   - wait: The pause that ended the requests, in seconds, or 0 if none did. One that
-    ///     already lasts longer is kept.
-    ///   - failed: Whether the server failed for tile after tile.
-    private func leaveServerAlone(for wait: TimeInterval, failed: Bool) {
-        if failed || wait > 0 { serverRestEnd = now() + .seconds(Self.retryInterval) }
+    ///   - wait: How long the server's pause still lasts, in seconds, or 0 if there is none.
+    ///     One that already lasts longer is kept, and no more than ``maxServerPause`` is
+    ///     remembered.
+    ///   - rest: Whether the server ended the requests, by a pause or by failing for tile after
+    ///     tile. That starts the rest (``serverRestEnd``).
+    func leaveServerAlone(for wait: TimeInterval, rest: Bool) {
+        if rest { serverRestEnd = now() + .seconds(Self.retryInterval) }
+        let wait = min(wait, Self.maxServerPause)
         guard wait > serverPauseLeft else { return }
         serverPauseEnd = now() + .seconds(wait)
     }
@@ -212,12 +219,18 @@ final class RegionCompleter {
     /// Makes one attempt to complete each region. A failure is logged, kept for the region
     /// list and does not stop the others; the next attempt tries that region again. Why tiles
     /// are still pending is kept for the list too (#162). Once a server asks for a pause, the
-    /// regions after it wait for the next attempt.
+    /// regions after it wait for the next attempt, and the list says so (#166).
     private func completeRegions() async {
         isCompleting = true
         defer { isCompleting = false }
         storage.loadRegions()
-        for region in storage.regions where region.pendingTiles != 0 && serverPauseLeft == 0 {
+        for region in storage.regions where region.pendingTiles != 0 {
+            guard serverPauseLeft == 0 else {
+                // shortcut: this also replaces a problem on the device, such as a full disk, until
+                // the next attempt; keep those apart if users miss the advice.
+                storage.completionProblems[region.id] = region.missingTilesNote(cause: Self.pauseCause)
+                continue
+            }
             let fileURL = storage.mbtilesURL(for: region)
             do {
                 guard FileManager.default.fileExists(atPath: fileURL.path) else {

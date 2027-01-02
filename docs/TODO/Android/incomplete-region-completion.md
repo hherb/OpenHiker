@@ -18,7 +18,10 @@ none. Before this change the holes stayed until the user deleted the region and 
   (`RegionRepository.updateTiles`). A write to the file itself could crash the app: MapLibre reads an open
   offline map with an SQLite of its own, which does not see the locks of Android's. Each batch is kept, also if
   the attempt is cancelled. It gives way to a download the user starts, stops if the region is deleted, and waits
-  out the longest pause a server asked for as long as the app's process lives (`ServerRest`, #161).
+  out the longest pause a server asked for as long as the app's process lives (`ServerRest`, #161), but for 5
+  hours at most (#166; `MAX_PAUSE_HOURS`): a server that asks for more would else keep all regions from being
+  completed. `collectTiles` reports that the server ended the requests before it writes the last batch
+  (`onEndedByServer`), so the 15 minutes below also start if that write fails (#165).
 - `RegionCompletionWorker` runs it in the background, only with a network: when the app is opened
   (`MainActivity.onStart`), 15 minutes after an incomplete download, and then at growing intervals (up to 5
   hours) until nothing is left to get. It survives a restart of the app or the device. Opening the app does not
@@ -59,9 +62,9 @@ the network midway kept its finished batches.
   shown if the most frequent reason was a final refusal and no failure ended the attempt (the service reports only
   that reason, which does not hold for the pending tiles), if the attempt gave way to a download, or if WorkManager
   stopped it.
-- While a pause lasts, no region is completed. That is only logged: a skipped region keeps the reason of its own
-  last attempt. A pause has no upper limit (#166).
-- The 15 minutes do not start if the server ended the requests and the tiles then cannot be written (#165).
+- While a pause lasts, a region that is not tried says "A map server asked for a pause." in the list (#166). That
+  note also takes the place of a problem on the device, such as a full storage, until the next attempt. It has no
+  unit test, as the rest of `completeRegions` (#120).
 - An attempt still tries each incomplete region, even if the server failed for the one before. Otherwise a region
   whose tiles the server always fails for would keep the others from being completed.
 - That a server failed is forgotten when the app's process ends. It is also not noticed when fewer than 36 tiles are

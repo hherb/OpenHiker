@@ -33,6 +33,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 /**
  * Tests [collectTiles], the two-pass loop of a region download: which tiles are
@@ -53,20 +54,28 @@ class CollectTilesTest {
     private val batches = mutableListOf<List<TileCoordinate>>()
     private val storedCounts = mutableListOf<Int>()
 
+    /** Whether the last [collect] reported that the server ended the requests. */
+    private var endedByServer = false
+
     /** Runs [collectTiles] over [tiles] with batches of 40, recording what it does. */
     private suspend fun collect(
+        writeBatch: (List<TileCoordinate>) -> Unit = { batches += it },
         fetchTile: suspend (TileCoordinate) -> TileFetch
-    ): TileCollection = collectTiles(
-        tiles = tiles,
-        localTile = { if (it in localTiles) byteArrayOf(1) else null },
-        fetchTile = fetchTile,
-        maxInFlight = 4,
-        startIntervalMs = 10,
-        batchSize = 40,
-        // A copy, because the list is reused after the call
-        writeBatch = { batch -> batches += batch.map { it.first } },
-        onTileStored = { _, stored -> storedCounts += stored }
-    )
+    ): TileCollection {
+        endedByServer = false
+        return collectTiles(
+            tiles = tiles,
+            localTile = { if (it in localTiles) byteArrayOf(1) else null },
+            fetchTile = fetchTile,
+            maxInFlight = 4,
+            startIntervalMs = 10,
+            batchSize = 40,
+            // A copy, because the list is reused after the call
+            writeBatch = { batch -> writeBatch(batch.map { it.first }) },
+            onTileStored = { _, stored -> storedCounts += stored },
+            onEndedByServer = { endedByServer = true }
+        )
+    }
 
     @Test
     fun `every tile that can be had is written once, the last batch included`() = runTest {
@@ -121,9 +130,8 @@ class CollectTilesTest {
                 else -> TileFetch.Missing(busy, endsDownload = true)
             }
         }
-        assertEquals(
-            TileCollection(stored = 50, failed = 101, pending = 91, failure = busy, endedByServer = true), result
-        )
+        assertEquals(TileCollection(stored = 50, failed = 101, pending = 91, failure = busy), result)
+        assertTrue(endedByServer)
         assertEquals(50, batches.flatten().size)
         assertTrue("${fetched.size} tiles asked for", fetched.size <= 60 - localTiles.size + 4)
     }
@@ -131,8 +139,19 @@ class CollectTilesTest {
     @Test
     fun `a completion that gives way to a download was not ended by the server`() = runTest {
         val result = collect { TileFetch.Missing(INTERRUPTED, endsDownload = true) }
-        assertFalse(result.endedByServer)
+        assertFalse(endedByServer)
         assertNull(result.pendingCause)
+    }
+
+    @Test
+    fun `a server that ended the requests is reported although the last tiles cannot be written`() = runTest {
+        val outcome = runCatching {
+            collect(writeBatch = { throw IOException("No space left on device") }) {
+                if (it.x < 10) fetchedTile else TileFetch.Missing(busy, endsDownload = true)
+            }
+        }
+        assertTrue(outcome.exceptionOrNull() is IOException)
+        assertTrue(endedByServer)
     }
 
     @Test
@@ -172,9 +191,8 @@ class CollectTilesTest {
             fetched += tile
             TileFetch.Missing(busy)
         }
-        assertEquals(
-            TileCollection(stored = 3, failed = 148, pending = 148, failure = busy, endedByServer = true), result
-        )
+        assertEquals(TileCollection(stored = 3, failed = 148, pending = 148, failure = busy), result)
+        assertTrue(endedByServer)
         assertEquals(36, fetched.size)
     }
 
@@ -186,6 +204,7 @@ class CollectTilesTest {
             TileFetch.Missing(noAnswer)
         }
         assertEquals(TileCollection(stored = 3, failed = 148, pending = 148, failure = noAnswer), result)
+        assertFalse(endedByServer)
         assertEquals(36, fetched.size)
     }
 
@@ -195,11 +214,11 @@ class CollectTilesTest {
         val lastAsked = (tiles - localTiles)[35]
         val overloaded = collect { TileFetch.Missing(if (it == lastAsked) noAnswer else busy) }
         assertEquals(noAnswer, overloaded.failure)
-        assertTrue(overloaded.endedByServer)
+        assertTrue(endedByServer)
 
         val offline = collect { TileFetch.Missing(if (it == lastAsked) busy else noAnswer) }
         assertEquals(busy, offline.failure)
-        assertFalse(offline.endedByServer)
+        assertFalse(endedByServer)
     }
 
     @Test

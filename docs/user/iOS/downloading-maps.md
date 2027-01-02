@@ -77,7 +77,9 @@ list says so instead, with what to do: free some space when the storage is full,
 download it again when its map file is missing or damaged.
 
 If the map server fails for many tiles, or asks for a pause that OpenHiker cannot wait out, OpenHiker waits
-at least 15 minutes before it tries again by itself, also if you open the app again.
+at least 15 minutes before it tries again by itself, also if you open the app again. It waits as long as the
+server asked for, but never more than 5 hours. Meanwhile it completes no region, and the list says that a map
+server asked for a pause.
 
 If no tile arrives at all, the download fails and an alert says why. Without a connection this can take up
 to five minutes. Start the download again when you are back online.
