@@ -97,10 +97,11 @@ class RegionRepository internal constructor(
     override val completionProblems: StateFlow<Map<String, String>> = _completionProblems.asStateFlow()
 
     /**
-     * Keeps why a region could not be completed, until [updateTiles] is called for it.
+     * Keeps why a region could not be completed or was not tried (#166), until the next report
+     * or [updateTiles] for it.
      *
      * @param regionId The region UUID.
-     * @param problem What is wrong and what to do about it, for the user.
+     * @param problem What the region list shows.
      */
     fun reportCompletionProblem(regionId: String, problem: String) =
         _completionProblems.update { it + (regionId to problem) }

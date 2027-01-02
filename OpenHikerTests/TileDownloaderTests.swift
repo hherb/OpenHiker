@@ -36,6 +36,9 @@ final class TileDownloaderTests: XCTestCase {
     /// The downloader's clock. It moves only when the downloader waits.
     private let clock = TestClock()
 
+    /// What the downloads that ended by a throw told about their server.
+    private let leftAlone = Recorder<(pause: TimeInterval, endedRequests: Bool)>()
+
     /// Path of the only tile of zoom level 0.
     private let worldTile = "/0/0/0.png"
 
@@ -79,7 +82,8 @@ final class TileDownloaderTests: XCTestCase {
                 waits.append($0)
                 clock.advance(by: $0)
             },
-            now: { [clock] in clock.now }
+            now: { [clock] in clock.now },
+            leaveServerAlone: { [leftAlone] in leftAlone.append(($0, $1)) }
         )
     }
 
@@ -317,6 +321,17 @@ final class TileDownloaderTests: XCTestCase {
         XCTAssertEqual(StubTileServer.requests.filter { $0.hasPrefix("/2/") }, [])
     }
 
+    /// A pause that one tile met on its last attempt does not end the requests if the server
+    /// delivers other tiles, but the result tells that it still lasts.
+    func testAPauseThatStillLastsAtTheEndIsInTheResult() async throws {
+        StubTileServer.queue(Array(repeating: .status(429, retryAfter: "50"), count: 4), for: zoomOneTiles[0])
+        let download = try await makeDownloader().downloadRegion(request(1...1)) { _ in }
+
+        XCTAssertEqual(download.storedTiles, 3)
+        XCTAssertEqual(download.serverWait, 0)
+        XCTAssertEqual(download.pauseLeft, 50)
+    }
+
     /// An area that is too large, or lies across 180° longitude, fails before any tile is asked
     /// for and leaves no file behind (#157).
     func testAnAreaThatCannotBeDownloadedIsRefused() async throws {
@@ -356,10 +371,23 @@ final class TileDownloaderTests: XCTestCase {
     func testAPauseWithoutATimeStillLeavesTheServerAlone() async throws {
         StubTileServer.queue(Array(repeating: .status(429), count: 4), for: worldTile)
         let error = await errorThrown { try await makeDownloader().downloadRegion(request(0...0)) { _ in } }
-        guard case TileDownloadError.noTiles(_, _, let serverWait, _)? = error else {
-            return XCTFail("\(String(describing: error))")
-        }
-        XCTAssertEqual(serverWait, 60)
+        XCTAssertTrue(error is TileDownloadError, "\(String(describing: error))")
+        XCTAssertEqual(leftAlone.values.map(\.pause), [60])
+        XCTAssertEqual(leftAlone.values.map(\.endedRequests), [true])
+    }
+
+    /// A download that is cancelled while it waits for the server still tells how long the
+    /// pause lasts (#165). The server did not end the requests.
+    func testACancelledDownloadTellsThePauseThatIsLeft() async throws {
+        StubTileServer.queue([.status(429, retryAfter: "30")], for: worldTile)
+        let downloader = makeDownloader(beforeWait: { [clock] in
+            clock.advance(by: 10)
+            throw CancellationError()
+        })
+        let error = await errorThrown { try await downloader.downloadRegion(request(0...0)) { _ in } }
+        XCTAssertTrue(error is CancellationError, "\(String(describing: error))")
+        XCTAssertEqual(leftAlone.values.map(\.pause), [20])
+        XCTAssertEqual(leftAlone.values.map(\.endedRequests), [false])
     }
 
     /// Only the tiles the server did not refuse for good are tried again.
@@ -416,9 +444,9 @@ final class TileDownloaderTests: XCTestCase {
         let error = await errorThrown {
             try await makeDownloader(minRequestInterval: .milliseconds(1)).downloadRegion(request(3...3)) { _ in }
         }
-        guard case TileDownloadError.noTiles(_, _, _, serverFailed: true)? = error else {
-            return XCTFail("\(String(describing: error))")
-        }
+        XCTAssertTrue(error is TileDownloadError, "\(String(describing: error))")
+        XCTAssertEqual(leftAlone.values.map(\.pause), [0])
+        XCTAssertEqual(leftAlone.values.map(\.endedRequests), [true])
     }
 
     /// A tile that arrives shows that the server works, however many it fails for. Those it
@@ -608,6 +636,7 @@ final class TileDownloaderTests: XCTestCase {
         XCTAssertEqual((error as? URLError)?.code, .notConnectedToInternet)
         XCTAssertEqual(StubTileServer.requests.filter { $0.hasPrefix("/2/") }, [])
         XCTAssertEqual(try regionFiles(), [])
+        XCTAssertTrue(leftAlone.values.isEmpty, "the server did nothing wrong")
     }
 
     /// An incomplete map is better than none, so an outage keeps the tiles that arrived.
@@ -759,6 +788,7 @@ final class TileDownloaderTests: XCTestCase {
         XCTAssertTrue(error is CancellationError, "\(String(describing: error))")
         XCTAssertEqual(StubTileServer.requests.count, 1)
         XCTAssertEqual(try regionFiles(), [])
+        XCTAssertTrue(leftAlone.values.isEmpty, "the server did nothing wrong")
     }
 
     /// No request is made for cached tiles, so none can report the cancel.
@@ -1060,6 +1090,19 @@ final class TileDownloaderTests: XCTestCase {
         XCTAssertEqual(try tiles(in: first.fileURL).count, 3)
         let copies = tempDir.appendingPathComponent("RegionCompletion").path
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: copies), [])
+    }
+
+    /// A completion that ends by a throw while it waits for the server tells how long the
+    /// pause lasts, as a download does (#165).
+    func testACompletionThatThrowsTellsThePauseThatIsLeft() async throws {
+        let first = try await downloadWithTwoGaps()
+        let listed = region(first, 0...1)
+        for path in gaps { StubTileServer.queue([.status(429, retryAfter: "30")], for: path) }
+        let downloader = makeDownloader(beforeWait: { throw CancellationError() })
+        let error = await errorThrown { try await downloader.completeRegion(listed, fileURL: first.fileURL) }
+        XCTAssertTrue(error is CancellationError, "\(String(describing: error))")
+        XCTAssertEqual(leftAlone.values.map(\.pause), [30])
+        XCTAssertEqual(leftAlone.values.map(\.endedRequests), [false])
     }
 }
 

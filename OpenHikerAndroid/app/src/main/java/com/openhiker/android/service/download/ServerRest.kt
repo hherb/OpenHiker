@@ -23,16 +23,17 @@ import java.util.concurrent.TimeUnit
 /**
  * Remembers how long the map servers are to be left alone, after they asked for a pause or
  * failed. One memory for all servers and all downloads, kept until the app's process ends.
- * Same rules as Apple's `RegionCompleter`; what a download reports differs in one case (see
- * [leavingServerAlone]): Apple does not report the pause of a download that was cancelled or
- * failed (#165). Safe to use from several threads.
+ * Same rules as Apple's `RegionCompleter`. Safe to use from several threads.
  *
  * @param nowMs A clock in milliseconds that never jumps and that also runs while the device
  *   sleeps; its origin does not matter.
  */
 internal class ServerRest(private val nowMs: () -> Long) {
 
-    /** When the longest pause a server asked for ends; not in the future if there is none. */
+    /**
+     * When the longest pause a server asked for ends, [MAX_PAUSE_HOURS] hours from when it was
+     * asked for at the latest; not in the future if there is none.
+     */
     private var pauseEndMs = nowMs()
 
     /** When the rest after a server ended the requests is over (see [start]); not in the future if there is none. */
@@ -52,11 +53,14 @@ internal class ServerRest(private val nowMs: () -> Long) {
     val isResting: Boolean
         @Synchronized get() = nowMs() < maxOf(pauseEndMs, restEndMs)
 
-    /** Remembers a pause of [waitMs] milliseconds from now. One that lasts longer is kept (#161). */
+    /**
+     * Remembers a pause of [waitMs] milliseconds from now, but no more than [MAX_PAUSE_HOURS]
+     * hours (#166). One that lasts longer is kept (#161).
+     */
     @Synchronized
     fun pause(waitMs: Long) {
-        val now = nowMs()
-        pauseEndMs = maxOf(pauseEndMs, now + waitMs.coerceAtMost(Long.MAX_VALUE - now))
+        val rememberedMs = waitMs.coerceAtMost(TimeUnit.HOURS.toMillis(MAX_PAUSE_HOURS))
+        pauseEndMs = maxOf(pauseEndMs, nowMs() + rememberedMs)
     }
 
     /**
@@ -66,5 +70,15 @@ internal class ServerRest(private val nowMs: () -> Long) {
     @Synchronized
     fun start() {
         restEndMs = nowMs() + TimeUnit.MINUTES.toMillis(RegionCompletionWorker.RETRY_MINUTES)
+    }
+
+    companion object {
+        /**
+         * Longest pause of a map server that is remembered, in hours (#166). A server that asks
+         * for more, by mistake or on purpose, would else keep all regions from being completed
+         * until the app's process ends. WorkManager waits as long at most between two attempts
+         * of [RegionCompletionWorker]. Same limit as Apple's `RegionCompleter.maxServerPause`.
+         */
+        const val MAX_PAUSE_HOURS = 5L
     }
 }

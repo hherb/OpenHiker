@@ -736,7 +736,6 @@ extension WatchConnectivityManager: WCSessionDelegate {
                     )
                 }
             } catch {
-                await RegionCompleter.shared.downloadFailed(error)
                 print("Watch tile request failed: \(error.localizedDescription)")
             }
         }

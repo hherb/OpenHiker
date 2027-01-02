@@ -582,7 +582,6 @@ struct MacRegionSelectorView: View {
                     downloadProgress = nil
                     downloadError = error
                     showError = true
-                    RegionCompleter.shared.downloadFailed(error)
                     print("Download failed: \(error.localizedDescription)")
                 }
             }

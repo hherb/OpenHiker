@@ -66,6 +66,7 @@ import java.io.File
 import java.io.IOException
 import kotlin.coroutines.resumeWithException
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -128,16 +129,12 @@ internal fun completionProblem(error: Throwable): String {
  *   the server refused for good.
  * @property failure Why tiles were left out, or null if none was. If there were several
  *   reasons, the one that ended the download, else the most frequent.
- * @property endedByServer Whether the fetching ended because the server asked for a pause or
- *   failed tile after tile. False if it answered for no more than half of these tiles: then the
- *   network may be gone.
  */
 internal data class TileCollection(
     val stored: Int,
     val failed: Int,
     val pending: Int,
-    val failure: TileFailure?,
-    val endedByServer: Boolean = false
+    val failure: TileFailure?
 ) {
     /**
      * Why the pending tiles are missing, for the region list (#162). Null if [failure] does not
@@ -156,22 +153,30 @@ internal data class TileCollection(
 }
 
 /**
- * Runs [collect] and then tells [rest] how long the server is to be left alone (#161): for
- * the pause that [gate] still holds, also if the fetching was cancelled or failed, and for
- * the retry time if the server ended the requests.
+ * Why a region was not tried while a pause lasts, for the region list (#166). Another region's
+ * server may have asked for it. Apple has the same text (`RegionCompleter.pauseCause`).
+ */
+internal const val SERVER_PAUSE_CAUSE = "A map server asked for a pause."
+
+/**
+ * Runs [collect] and tells [rest] how long the server is to be left alone (#161): for the
+ * pause that [gate] still holds, and for the retry time if the server ended the requests.
+ * Both also if the fetching was cancelled or failed afterwards, for example because the
+ * tiles could not be written (#165).
  *
  * @param rest The memory that outlives the download.
  * @param gate The gate that spaced the requests of [collect].
- * @param collect Fetches the tiles.
+ * @param collect Fetches the tiles. It calls `onEndedByServer` when the server ends the
+ *   requests (see [collectTiles]).
  * @return What [collect] returned.
  */
 internal suspend fun leavingServerAlone(
     rest: ServerRest,
     gate: TileServerGate,
-    collect: suspend () -> TileCollection
+    collect: suspend (onEndedByServer: () -> Unit) -> TileCollection
 ): TileCollection =
     try {
-        collect().also { if (it.endedByServer) rest.start() }
+        collect(rest::start)
     } finally {
         // Also after a cancel
         rest.pause(gate.pauseLeftMs)
@@ -199,6 +204,9 @@ internal suspend fun leavingServerAlone(
  *   must not be kept. Only ever called from the collecting coroutine.
  * @param onTileStored Called for each tile taken, with the tile and the number of
  *   tiles taken so far.
+ * @param onEndedByServer Called when the fetching ends because the server asked for a pause or
+ *   failed tile after tile, before the last batch is written. Not called if the server
+ *   answered for no more than half of the tiles given up in a row: then the network may be gone.
  * @return The number of tiles stored, the number left out, and why.
  */
 internal suspend fun collectTiles(
@@ -209,7 +217,8 @@ internal suspend fun collectTiles(
     startIntervalMs: Long,
     batchSize: Int,
     writeBatch: (List<Pair<TileCoordinate, ByteArray>>) -> Unit,
-    onTileStored: (tile: TileCoordinate, stored: Int) -> Unit
+    onTileStored: (tile: TileCoordinate, stored: Int) -> Unit,
+    onEndedByServer: () -> Unit
 ): TileCollection {
     var stored = 0
     val pending = ArrayList<Pair<TileCoordinate, ByteArray>>(batchSize)
@@ -266,6 +275,8 @@ internal suspend fun collectTiles(
             finalFailure == null
         }
         .collect()
+    // Before the write, which may fail (#165)
+    if (endedByServer) onEndedByServer()
 
     // The tiles left over from the final, partial batch
     if (pending.isNotEmpty()) writeBatch(pending)
@@ -273,8 +284,7 @@ internal suspend fun collectTiles(
         stored = stored,
         failed = tiles.size - stored,
         pending = tiles.size - stored - failures.filterKeys { !it.mayChange }.values.sum(),
-        failure = finalFailure ?: failures.maxByOrNull { it.value }?.key,
-        endedByServer = endedByServer
+        failure = finalFailure ?: failures.maxByOrNull { it.value }?.key
     )
 }
 
@@ -598,6 +608,12 @@ class TileDownloadService @Inject constructor(
     private val completion = Mutex()
 
     /**
+     * The regions whose last attempt met a problem on this device ([completionProblem]). The
+     * user has to solve it, so the note about a pause does not replace it.
+     */
+    private val regionsWithDeviceProblem: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /**
      * Downloads all tiles for a region and saves them to an MBTiles file.
      *
      * Creates a new MBTiles database at the region's file path, downloads
@@ -730,17 +746,13 @@ class TileDownloadService @Inject constructor(
         } catch (e: CancellationException) {
             // Cancelled before the region was listed (listFinishedRegion cannot be
             // cancelled): nothing lists the partial files, so remove them
-            store.close()
-            File(mbtilesPath).delete()
-            File(regionRepository.routingDbPath(regionId)).delete()
+            removePartialFiles(store, regionId)
             _progress.value = null
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Region download $regionId failed", e)
             // Remove the partial files, as on cancellation: nothing lists them
-            runCatching { store.close() }
-            File(mbtilesPath).delete()
-            File(regionRepository.routingDbPath(regionId)).delete()
+            removePartialFiles(store, regionId)
 
             _progress.value = RegionDownloadProgress(
                 regionId = regionId,
@@ -752,7 +764,45 @@ class TileDownloadService @Inject constructor(
             null
         } finally {
             _isDownloading.value = false
+            notePause()
         }
+    }
+
+    /**
+     * Removes the files of a download that nothing lists. A failure is logged: such a file only
+     * takes up space.
+     *
+     * @param store The download's tile file.
+     * @param regionId The id the region would have had.
+     */
+    private fun removePartialFiles(store: WritableTileStore, regionId: String) {
+        runCatching { store.close() }.onFailure { Log.w(TAG, "Region $regionId: cannot close its tile file", it) }
+        for (path in listOf(regionRepository.mbtilesPath(regionId), regionRepository.routingDbPath(regionId))) {
+            val file = File(path)
+            if (file.exists() && !file.delete()) Log.w(TAG, "Cannot delete the unfinished region file $path")
+        }
+    }
+
+    /**
+     * Says in the region list that a server's pause keeps the incomplete regions from being
+     * completed (#166), if one lasts. Without this the list would go on naming the reason of a
+     * region's own last attempt.
+     */
+    private fun notePause() {
+        if (!RegionCompletionWorker.serverRest.isPaused) return
+        regionRepository.regions.value.filter { it.pendingTiles != 0 }.forEach(::notePause)
+    }
+
+    /** Says in the region list that a pause keeps [region] from being completed. */
+    private fun notePause(region: RegionMetadata) {
+        if (region.id in regionsWithDeviceProblem) return
+        region.missingTilesNote(SERVER_PAUSE_CAUSE)?.let { regionRepository.reportCompletionProblem(region.id, it) }
+    }
+
+    /** Shows [error], a problem on this device, in the region list until the next attempt. */
+    private fun reportDeviceProblem(regionId: String, error: Throwable) {
+        regionsWithDeviceProblem += regionId
+        regionRepository.reportCompletionProblem(regionId, completionProblem(error))
     }
 
     /**
@@ -775,7 +825,7 @@ class TileDownloadService @Inject constructor(
         store: WritableTileStore,
         mayAsk: () -> Boolean = { true },
         onTileStored: (tile: TileCoordinate, stored: Int) -> Unit = { _, _ -> }
-    ): TileCollection = leavingServerAlone(RegionCompletionWorker.serverRest, gate) {
+    ): TileCollection = leavingServerAlone(RegionCompletionWorker.serverRest, gate) { onEndedByServer ->
         collectTiles(
             tiles = tiles,
             localTile = { tile -> localTile(tile, tileServer) },
@@ -790,7 +840,8 @@ class TileDownloadService @Inject constructor(
             startIntervalMs = RATE_LIMIT_DELAY_MS,
             batchSize = TILES_PER_BATCH,
             writeBatch = store::insertTiles,
-            onTileStored = onTileStored
+            onTileStored = onTileStored,
+            onEndedByServer = onEndedByServer
         )
     }
 
@@ -799,7 +850,8 @@ class TileDownloadService @Inject constructor(
      *
      * Every batch of tiles that arrives is kept, even if the attempt ends early. Gives way to
      * a download the user started, and asks the server for nothing while a pause lasts that it
-     * asked for since the app's process started.
+     * asked for since the app's process started (up to [ServerRest.MAX_PAUSE_HOURS] hours). The
+     * region list then says why a region was not tried (#166).
      *
      * @return True if no region is left with tiles worth another try.
      * @throws IOException If the region list cannot be read.
@@ -813,7 +865,14 @@ class TileDownloadService @Inject constructor(
                 // tiles it did not get, so its file is checked once
                 .filter { it.pendingTiles != 0 }
                 // A region that stays incomplete must not keep the ones after it waiting
-                .map { region -> mayComplete() && completeRegion(region) }
+                .map { region ->
+                    if (RegionCompletionWorker.serverRest.isPaused) {
+                        notePause(region)
+                        false
+                    } else {
+                        !_isDownloading.value && completeRegion(region)
+                    }
+                }
                 .all { it }
                 .also { done ->
                     if (!done && RegionCompletionWorker.serverRest.isPaused) {
@@ -822,9 +881,6 @@ class TileDownloadService @Inject constructor(
                 }
         }
     }
-
-    /** Whether tiles for incomplete regions may be asked for now (see [completeRegions]). */
-    private fun mayComplete(): Boolean = !_isDownloading.value && !RegionCompletionWorker.serverRest.isPaused
 
     /**
      * Fetches the missing tiles of one region and records the new counts.
@@ -843,7 +899,7 @@ class TileDownloadService @Inject constructor(
         val path = regionRepository.mbtilesPath(region.id)
         if (!File(path).exists()) {
             Log.w(TAG, "Region ${region.id} cannot be completed: its file is missing")
-            regionRepository.reportCompletionProblem(region.id, completionProblem(TileStoreError.FileNotFound(path)))
+            reportDeviceProblem(region.id, TileStoreError.FileNotFound(path))
             return true
         }
         return try {
@@ -892,6 +948,7 @@ class TileDownloadService @Inject constructor(
                 region.id, storedTiles.size + result.stored, result.pending, copy.takeIf { result.stored > 0 },
                 problem = result.noteWithCause(region)
             )
+            regionsWithDeviceProblem -= region.id
             Log.i(TAG, "Region ${region.id}: ${result.stored} missing tiles added, ${result.pending} to go. " +
                 result.failure?.cause.orEmpty())
             result.pending == 0
@@ -899,7 +956,7 @@ class TileDownloadService @Inject constructor(
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "Region ${region.id} could not be completed, trying again later", e)
-            regionRepository.reportCompletionProblem(region.id, completionProblem(e))
+            reportDeviceProblem(region.id, e)
             false
         } finally {
             completionDirectory.deleteRecursively()

@@ -9,7 +9,11 @@ same code. watchOS downloads no tiles; it receives the completed region from the
   good. It is nil for a region of an older version, whose file is then checked once.
 - `RegionCompleter` goes over the incomplete regions when the app comes to the foreground, 15 minutes after an
   incomplete download, at once when an incomplete region is sent to the watch, and every 15 minutes while tiles
-  are missing. A pause the server asked for is waited out as long as the app is not restarted.
+  are missing. A pause the server asked for is waited out as long as the app is not restarted, but for 5 hours at
+  most (#166; `maxServerPause`): a server that asks for more would else keep all regions from being completed.
+- A download or an attempt that ends by a throw (a cancel, no tile at all, a failed write) returns no result, so
+  `TileDownloader` itself tells the completer how long to leave the server alone (#165; its `leaveServerAlone`
+  closure, `RegionCompleter.leaveServerAlone(for:rest:)`). The download screens do nothing for it.
 - A server that fails tile after tile (#145) is not asked again just because the app is opened or a region is sent
   to the watch: the attempt waits until 15 minutes have passed since then (#153;
   `RegionTileDownload.serverFailed`). `RegionCompleter.tilesFetched` records the failure before the routing data is
@@ -29,6 +33,9 @@ same code. watchOS downloads no tiles; it receives the completed region from the
   place of that, with what to do about it (#150; `RegionCompleter.problem`). Both are in
   `RegionStorage.completionProblems`, in memory only, until the next attempt; opening the app makes one, unless the
   server is to be left alone. A region that is saved again, such as a copy from another device, loses its entry.
+  When a server's pause begins, the incomplete regions say "A map server asked for a pause." there (#166;
+  `RegionCompleter.notePause`), also one that is listed during the pause, but not in place of a problem on the
+  device.
 
 ## Checked in a simulator (iPhone 17, iOS 27.0), 2026-12-29
 
@@ -46,9 +53,6 @@ With the real OpenTopoMap server: a region with 4 of 18 tiles had all 18 twelve 
 - No reason is shown if the most frequent reason was a final refusal and no failure ended the attempt (the
   downloader reports only that reason, which does not hold for the pending tiles), or if the attempt gave way to a
   download.
-- While a pause lasts, no region is completed. That is only logged: a skipped region keeps the reason of its own
-  last attempt. A pause has no upper limit (#166).
-- The pause of a download that is cancelled or fails is forgotten. Android keeps it (#165).
 - With a full storage, each attempt fetches tiles it cannot keep (#154).
 - An attempt still tries each incomplete region, even if the server failed for the one before. Otherwise a region
   whose tiles the server always fails for would keep the others from being completed.

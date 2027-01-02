@@ -47,7 +47,8 @@ interface RegionDataSource {
     /**
      * Why the last attempt did not complete a region, by region id: a problem on this device,
      * such as a full disk, or the missing-tiles note with what the server or the network did
-     * (#162). Shown in place of [RegionMetadata.missingTilesNote].
+     * (#162) or that a server's pause keeps it from being tried (#166). Shown in place of
+     * [RegionMetadata.missingTilesNote].
      */
     val completionProblems: StateFlow<Map<String, String>>
 

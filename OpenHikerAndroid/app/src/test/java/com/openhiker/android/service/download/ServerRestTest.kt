@@ -24,6 +24,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 /** Tests [ServerRest]: how long the map servers are left alone (#153, #161). */
 class ServerRestTest {
@@ -37,8 +38,7 @@ class ServerRestTest {
     private fun gate() = TileServerGate(startIntervalMs = 50, nowMs = { nowMs })
 
     /** What a download returns that left a tile to get. */
-    private fun collection(endedByServer: Boolean) =
-        TileCollection(stored = 0, failed = 1, pending = 1, failure = null, endedByServer = endedByServer)
+    private val collection = TileCollection(stored = 0, failed = 1, pending = 1, failure = null)
 
     @Test
     fun `a server that gave no reason may be asked at once`() {
@@ -86,17 +86,20 @@ class ServerRestTest {
     }
 
     @Test
-    fun `a pause without end does not overflow`() {
+    fun `a pause without end is remembered for five hours`() {
         rest.pause(Long.MAX_VALUE)
+        nowMs += 5 * hourMs - 1
         assertEquals(listOf(true, true), listOf(rest.isPaused, rest.isResting))
+        nowMs += 1
+        assertEquals(listOf(false, false), listOf(rest.isPaused, rest.isResting))
     }
 
     // --- what a download tells it (leavingServerAlone) ---
 
     @Test
     fun `the pause of a download's gate lasts although a later download has none`() = runTest {
-        leavingServerAlone(rest, gate().apply { pause(hourMs) }) { collection(endedByServer = false) }
-        leavingServerAlone(rest, gate()) { collection(endedByServer = false) }
+        leavingServerAlone(rest, gate().apply { pause(hourMs) }) { collection }
+        leavingServerAlone(rest, gate()) { collection }
         nowMs += hourMs - 1
         assertTrue(rest.isPaused)
         nowMs += 1
@@ -113,12 +116,27 @@ class ServerRestTest {
 
     @Test
     fun `only a download the server ended starts the rest`() = runTest {
-        leavingServerAlone(rest, gate()) { collection(endedByServer = false) }
+        leavingServerAlone(rest, gate()) { collection }
         assertFalse(rest.isResting)
         assertEquals(
-            collection(endedByServer = true),
-            leavingServerAlone(rest, gate()) { collection(endedByServer = true) }
+            collection,
+            leavingServerAlone(rest, gate()) { onEndedByServer ->
+                onEndedByServer()
+                collection
+            }
         )
         assertEquals(listOf(false, true), listOf(rest.isPaused, rest.isResting))
+    }
+
+    @Test
+    fun `a download the server ended starts the rest although it fails afterwards`() = runTest {
+        val outcome = runCatching {
+            leavingServerAlone(rest, gate()) { onEndedByServer ->
+                onEndedByServer()
+                throw IOException("No space left on device")
+            }
+        }
+        assertTrue(outcome.exceptionOrNull() is IOException)
+        assertTrue(rest.isResting)
     }
 }

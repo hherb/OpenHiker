@@ -66,9 +66,10 @@ class RegionStorage: ObservableObject {
 
     /// Why the last attempt did not complete a region, by region id: a problem on this device,
     /// such as a full disk (#150), or ``Region/missingTilesNote(cause:)`` with what the server
-    /// or the network did (#162). The region lists show it in place of
-    /// ``Region/missingTilesNote``. ``RegionCompleter`` sets it at every attempt; it is not
-    /// stored, because a full disk could not take it and the app tries again when it is opened.
+    /// or the network did (#162), or that a server's pause keeps it from being tried (#166). The
+    /// region lists show it in place of ``Region/missingTilesNote``. ``RegionCompleter`` sets it
+    /// at every attempt and when a pause begins; it is not stored, because a full disk could not
+    /// take it and the app tries again when it is opened.
     @Published var completionProblems: [UUID: String] = [:]
 
     private let fileManager = FileManager.default
